@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  hasUnfinishedTurn,
   isLineagePrefix,
   lineageEventsDigest,
   rewriteDeliverySessionIds,
@@ -31,4 +32,13 @@ test('lineage comparisons ignore the local Session id but still compare everythi
   assert.equal(isLineagePrefix(original, copy), true);
   const changed = [{ ...copy[0], data: { ...copy[0].data, throughSeq: 9 } }];
   assert.notEqual(lineageEventsDigest(original), lineageEventsDigest(changed));
+});
+
+test('unfinished turn detection only waits while a turn is open', () => {
+  const start = { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } };
+  const end = { type: 'turn/end', seq: 1, time: 1001, data: { turn: 1, reason: { kind: 'completed' } } };
+  assert.equal(hasUnfinishedTurn([start]), true);
+  assert.equal(hasUnfinishedTurn([start, end]), false);
+  assert.equal(hasUnfinishedTurn([start, end, { ...start, seq: 2 }]), true);
+  assert.equal(hasUnfinishedTurn([]), false);
 });

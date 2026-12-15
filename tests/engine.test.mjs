@@ -379,6 +379,45 @@ test('divergent sessions become separate branch copies and live sessions wait', 
   assert.equal(b.sessions.get(normalId).events[2].data.content[0].text, 'more from A');
 });
 
+test('unfinished remote snapshots wait instead of becoming branch copies', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000010';
+  const turnStart = { type: 'turn/start', seq: 0, time: 1_700_000_000_000, data: { turn: 1 } };
+  const turnEnd = {
+    type: 'turn/end',
+    seq: 2,
+    time: 1_700_000_000_002,
+    data: { turn: 1, reason: { kind: 'completed' } },
+  };
+  a.addSession(id, a.defaultDir, [turnStart, ev(1, 'running on A')]);
+  await a.engine.syncNow('test');
+
+  // B sees an in-flight backup from A. It must not import the open turn,
+  // because DSH would synthesize interrupted tool results on opening it.
+  const waiting = await b.engine.syncNow('test');
+  assert.equal(waiting.ok, true);
+  assert.equal(waiting.stats.sessionsImported, 0);
+  assert.equal(waiting.stats.sessionsBranched, 0);
+  assert.equal(waiting.stats.sessionsWaiting, 1);
+  assert.equal(b.sessions.has(id), false);
+  assert.ok(waiting.warnings.some((line) => line.includes('尚未结束当前回合')));
+
+  // Once A's turn is complete, the normal import proceeds without a branch.
+  a.appendLocal(id, [turnEnd]);
+  await a.engine.syncNow('test');
+  const imported = await b.engine.syncNow('test');
+  assert.equal(imported.ok, true);
+  assert.equal(imported.stats.sessionsImported, 1);
+  assert.equal(imported.stats.sessionsBranched, 0);
+  assert.equal(b.sessions.get(id).events.length, 3);
+
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  await a.engine.syncNow('test');
+  assert.equal(a.sessions.size, 1);
+  assert.equal(b.sessions.size, 1);
+});
+
 test('extra remote workspaces are created locally and excluded or oversized files are not uploaded', async (t) => {
   const { a, b } = await setup(t, { maxFileBytes: 1024 });
   const extraDir = path.join(a.root, 'extra');
