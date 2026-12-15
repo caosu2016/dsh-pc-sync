@@ -21,6 +21,15 @@ function ev(seq, text, extra = {}) {
   };
 }
 
+function delivery(seq, sessionId) {
+  return {
+    type: 'session-log-deepseek/delivery-accepted',
+    seq,
+    time: 1_700_000_000_000 + seq,
+    data: { sessionFormatVersion: 4, throughSeq: seq - 1, sessionId },
+  };
+}
+
 function makeWorld(root, label) {
   fs.mkdirSync(root, { recursive: true });
   const world = {
@@ -307,8 +316,8 @@ test('divergent sessions become separate branch copies and live sessions wait', 
   await a.engine.syncNow('test');
   await b.engine.syncNow('test');
   // Both continue the same log independently.
-  a.appendLocal(originalId, [ev(2, 'continued on A')]);
-  b.appendLocal(originalId, [ev(2, 'continued on B')]);
+  a.appendLocal(originalId, [ev(2, 'continued on A'), delivery(3, originalId)]);
+  b.appendLocal(originalId, [ev(2, 'continued on B'), delivery(3, originalId)]);
   await a.engine.syncNow('test');
   const bAfter = await b.engine.syncNow('test');
   assert.equal(bAfter.ok, true);
@@ -319,6 +328,7 @@ test('divergent sessions become separate branch copies and live sessions wait', 
   assert.ok(branch);
   assert.equal(branch[1].header.parentSession, originalId);
   assert.equal(branch[1].events[2].data.content[0].text, 'continued on A');
+  assert.equal(branch[1].events[3].data.sessionId, branch[0]);
 
   // A receives B's divergent branch.
   const aAfter = await a.engine.syncNow('test');
@@ -326,6 +336,7 @@ test('divergent sessions become separate branch copies and live sessions wait', 
   assert.equal(a.sessions.size, 2);
   const aBranch = [...a.sessions.entries()].find(([id]) => id !== originalId);
   assert.equal(aBranch[1].events[2].data.content[0].text, 'continued on B');
+  assert.equal(aBranch[1].events[3].data.sessionId, aBranch[0]);
 
   // Further syncs do not create more copies.
   await b.engine.syncNow('test');
@@ -336,7 +347,7 @@ test('divergent sessions become separate branch copies and live sessions wait', 
 
   // If the original branch continues on A, B extends the earlier branch copy
   // instead of creating yet another copy.
-  a.appendLocal(originalId, [ev(3, 'A continues the original')]);
+  a.appendLocal(originalId, [ev(4, 'A continues the original'), delivery(5, originalId)]);
   await a.engine.syncNow('test');
   const extended = await b.engine.syncNow('test');
   assert.equal(extended.ok, true);
@@ -344,8 +355,9 @@ test('divergent sessions become separate branch copies and live sessions wait', 
   assert.equal(extended.stats.sessionsBranched, 0);
   assert.equal(b.sessions.size, 2);
   const extendedCopy = [...b.sessions.entries()].find(([id]) => id !== originalId);
-  assert.equal(extendedCopy[1].events.length, 4);
-  assert.equal(extendedCopy[1].events[3].data.content[0].text, 'A continues the original');
+  assert.equal(extendedCopy[1].events.length, 6);
+  assert.equal(extendedCopy[1].events[4].data.content[0].text, 'A continues the original');
+  assert.equal(extendedCopy[1].events[5].data.sessionId, extendedCopy[0]);
 
   // A normal tail extension on a fresh session is applied when that session is not open on B.
   const normalId = 'session-00000000-0000-4000-8000-000000000003';
