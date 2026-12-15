@@ -4,15 +4,6 @@
   "private": true,
   "description": "Sync DeepSeek Harness sessions, attachments, and workspace files across PCs through your own private Git repository.",
   "license": "MIT",
-  "author": "caosu2016",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/caosu2016/dsh-pc-sync.git"
-  },
-  "homepage": "https://github.com/caosu2016/dsh-pc-sync#readme",
-  "bugs": {
-    "url": "https://github.com/caosu2016/dsh-pc-sync/issues"
-  },
   "keywords": [
     "deepseek",
     "harness",

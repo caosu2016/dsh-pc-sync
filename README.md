@@ -4,21 +4,21 @@
 
 ## 安装
 
-在插件市场的“插件 → 添加插件”中填写 GitHub 源码地址 `github:caosu2016/dsh-pc-sync`，或在本页面的插件列表中找到 `caosu2016/dsh-pc-sync` 安装。也可以把本仓库克隆后，在 **插件 → 添加插件** 中选择本地目录安装。
+在插件市场中搜索 **多 PC 同步**（英文名 **Cross-PC sync**）并安装。市场条目尚未生效时，可以把本仓库克隆到本地，再在 **插件 → 添加插件** 中选择本地目录安装；也可以在“添加插件”中填写本仓库的 GitHub 源码地址。
 
 ## 使用
 
-1. 在每台 PC 上安装本插件并启用。
-2. 打开 **插件 → 多 PC 同步** 的详情页，填写私有仓库地址和这台 PC 的名称，然后点击 **保存并开始同步**。
-3. 第一台 PC 会把会话、附件和工作区文件推到 `dsh-sync/sessions` 与 `dsh-sync/workspaces/<key>` 分支；之后每轮对话结束、启动后和定时轮询时会自动同步，也可以点 **立即同步**。
+1. 在每台 PC 上安装并启用本插件。
+2. 打开 **插件 → 多 PC 同步** 详情页，填写私有仓库地址和这台 PC 的名称，然后点击 **保存并开始同步**。
+3. 第一台 PC 会把会话、附件和工作区文件推到 `dsh-sync/sessions` 与 `dsh-sync/workspaces/<key>` 分支；之后每轮对话结束、启动后和定时轮询时会自动同步，也可以点击 **立即同步**。
 4. 新 PC 第一次同步时，会按工作区目录名匹配本地工作区；没有对应目录时，会在 DSH 默认工作区的同级目录中自动创建并关联。
 
-登录凭据由 Git 凭据管理器保存。仓库地址里请不要写入用户名、密码或令牌。首次推送时 Git 可能弹出 GitHub 登录窗口。
+登录凭据由 Git 凭据管理器保存。仓库地址里请不要写入用户名、密码或令牌；首次推送时 Git 可能弹出 GitHub 登录窗口。
 
 ### 在第二台 PC 上安装
 
-1. 把 `dsh-pc-sync` 文件夹带到第二台 PC（它也会作为工作区文件出现在同步仓库的工作区分支中），在 **插件 → 添加插件** 中选择安装本地目录并启用。
-2. 在第二台 PC 上注册并登录 GitHub，按本机相同方式创建专用 SSH 密钥、把**公钥**添加到 GitHub，并在 `~/.ssh/config` 加入别名（插件在 Windows 上默认直接调用系统 OpenSSH）：
+1. 在第二台 PC 的插件市场中安装本插件，或把插件文件夹复制过去，通过 **插件 → 添加插件** 选择本地目录安装并启用。
+2. 在第二台 PC 上登录你的 GitHub 账号，准备一个专用 SSH 密钥并把**公钥**添加到 GitHub。Windows 上可以在 `~/.ssh/config` 中为同步仓库配置别名，例如：
 
    ```sshconfig
    Host dsh-github
@@ -29,9 +29,9 @@
        IdentitiesOnly yes
    ```
 
-3. 打开 **插件 → 多 PC 同步**，远端地址填写 `ssh://dsh-github/caosu2016/DSHsyn.git`，PC 名称填写一个新的名字，保存并同步。
+3. 打开 **插件 → 多 PC 同步**，远端地址填写 `ssh://dsh-github/<owner>/<repo>.git`，PC 名称填写一个新的名字，保存并同步。这里的 `<owner>/<repo>` 是你的私有仓库路径。
 
-也可以改用 `https://github.com/caosu2016/DSHsyn.git` 加 Git Credential Manager 登录（Windows 上插件会通过 OpenSSL 后端访问 HTTPS）。
+也可以使用 HTTPS 仓库地址（例如 `https://github.com/<owner>/<repo>.git`）并通过 Git Credential Manager 登录；Windows 上插件会通过 OpenSSL 后端访问 HTTPS。
 
 ## 同步规则
 
@@ -52,9 +52,9 @@ API Key、DSH 模型/供应商配置、插件配置、本机绝对路径、工�
 - Git for Windows。插件会自动查找 PATH、常见安装目录和插件旁边的 `.tools/git`；也可以在设置页填写 Git 可执行文件路径。
 - 一个你自己的私有 Git 仓库。仓库可以是空的；插件使用独立的 `dsh-sync/*` 分支，不会改动仓库的默认分支。
 
-插件的会话同步状态保存在 DSH 数据目录；Git 仓库缓存默认放在默认工作区的 `.dsh-pc-sync/` 下（已自动排除，不会上传），因为部分 Windows 沙箱只允许 Git 子进程写入工作区目录。可在插件行配置里用 `reposDir` 改写。
+插件状态保存在 DSH 用户数据目录下的 `plugin-data/dsh-pc-sync`。Git 仓库缓存默认放在首个可写的 workspace 目录的 `.dsh-pc-sync/` 下（已自动排除，不会上传），因为部分 Windows 沙箱只允许 Git 子进程写入工作区目录。可在插件行配置里用 `reposDir` 改写。
 
-Windows 上插件优先使用系统自带的 OpenSSH（`C:\Windows\System32\OpenSSH\ssh.exe`）。本机已添加一个 `dsh-github` SSH 主机别名，使用 `~/.ssh/config` 中的 `~/.dsh/plugin-data/dsh-pc-sync/ssh/id_ed25519` 专用密钥和固定主机指纹；远端地址可写为 `ssh://dsh-github/<用户名>/<仓库>.git`，走 443 端口，无需把令牌交给插件。其他 PC 可按 README 配置自己的 SSH 密钥，或使用 HTTPS + Git 凭据管理器。HTTPS 在 Windows 上强制使用 OpenSSL 后端。
+Windows 上插件优先直接调用系统自带的 OpenSSH（`%WINDIR%\System32\OpenSSH\ssh.exe`），不依赖 Git 自带 shell；可以按需要配置 `~/.ssh/config` 中的专用密钥和主机别名。HTTPS 在 Windows 上使用 OpenSSL 后端。
 
 ## 本地开发验证
 
@@ -62,6 +62,6 @@ Windows 上插件优先使用系统自带的 OpenSSH（`C:\Windows\System32\Open
 
 ```powershell
 $env:ELECTRON_RUN_AS_NODE = '1'
-$env:PC_SYNC_TEST_TMP = "$PWD\_scratch\test-tmp"  # 仅本仓库开发时使用
-& $env:DSH_NODE_EXECUTABLE .\dsh-pc-sync\tests\engine.test.mjs
+$env:PC_SYNC_TEST_TMP = Join-Path $env:TEMP 'dsh-pc-sync-tests'
+& $env:DSH_NODE_EXECUTABLE .\tests\engine.test.mjs
 ```
