@@ -1,0 +1,3 @@
+- insert:
+    - id: pc-sync
+      name: '@local/dsh-pc-sync'

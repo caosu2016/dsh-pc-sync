@@ -1,0 +1,435 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { SyncEngine } from '../lib/sync-engine.js';
+import { runGit } from '../lib/git.js';
+import { cloneJson, sha256Hex } from '../lib/util.js';
+
+const testsDir = path.dirname(fileURLToPath(import.meta.url));
+const bundledGit = path.resolve(testsDir, '..', '..', '.tools', 'git', 'cmd', 'git.exe');
+const gitPath = fs.existsSync(bundledGit) ? bundledGit : 'git';
+
+function ev(seq, text, extra = {}) {
+  return {
+    type: 'user/message',
+    seq,
+    time: 1_700_000_000_000 + seq,
+    data: { role: 'user', content: [{ type: 'text', text }], ...extra },
+  };
+}
+
+function makeWorld(root, label) {
+  fs.mkdirSync(root, { recursive: true });
+  const world = {
+    label,
+    root,
+    defaultDir: path.join(root, 'default-workspace'),
+    workspaces: [],
+    sessions: new Map(),
+    attachments: new Map(),
+    live: new Set(),
+    running: false,
+    idCounter: 0,
+    adapter: null,
+    engine: null,
+  };
+  fs.mkdirSync(world.defaultDir, { recursive: true });
+  world.workspaces.push({ id: 'ws-default', path: world.defaultDir, title: 'Test workspace' });
+  world.adapter = {
+    async listSessionSnapshots() {
+      return [...world.sessions.values()].map((snap) => cloneJson(snap));
+    },
+    isAnySessionRunning: () => world.running,
+    isSessionLive: (id) => world.live.has(id),
+    newSessionId: () => `session-branch-${label}-${++world.idCounter}`,
+    async importSession({ id, header, events, workspacePath, branchFrom }) {
+      const cwd = workspacePath || header.cwd;
+      world.sessions.set(id, {
+        header: { ...cloneJson(header), id, cwd, isSeeded: true, ...(branchFrom ? { parentSession: branchFrom } : {}) },
+        inheritedEventCount: events.length,
+        events: cloneJson(events),
+      });
+    },
+    async appendSession(id, events) {
+      const snap = world.sessions.get(id);
+      if (!snap) throw new Error(`missing session ${id}`);
+      snap.events.push(...cloneJson(events));
+    },
+    async listWorkspaces() {
+      return world.workspaces.map((ws) => ({ ...ws }));
+    },
+    getDefaultDirectory: () => world.defaultDir,
+    async createWorkspace(remoteWs) {
+      const dir = path.join(root, remoteWs.baseName || `workspace-${remoteWs.key}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const ws = { id: `ws-created-${++world.idCounter}`, path: dir, title: remoteWs.title || remoteWs.baseName };
+      world.workspaces.push(ws);
+      return { ...ws };
+    },
+    async readAttachment(kind, ref) {
+      const stored = world.attachments.get(`${kind}:${ref.attachmentId}`);
+      if (!stored) throw new Error(`fake attachment missing ${ref.attachmentId}`);
+      return new Uint8Array(stored.data);
+    },
+    async saveAttachment(kind, ref, data) {
+      const id = `sha256:${sha256Hex(Buffer.from(data))}`;
+      world.attachments.set(`${kind}:${ref.attachmentId}`, { data: Buffer.from(data), ref: { ...ref, attachmentId: id } });
+      return { ...ref, attachmentId: id };
+    },
+    getGitCandidates: () => [],
+  };
+  world.addSession = (id, cwd, events) => {
+    world.sessions.set(id, {
+      header: { version: 4, id, createdAt: 1_700_000_000_000, cwd: cwd || world.defaultDir, isSeeded: false },
+      inheritedEventCount: 0,
+      events: cloneJson(events),
+    });
+  };
+  world.appendLocal = (id, events) => {
+    world.sessions.get(id).events.push(...cloneJson(events));
+  };
+  world.addAttachment = (kind, data, name = 'test.bin', extra = {}) => {
+    const buffer = Buffer.from(data);
+    const ref = { attachmentId: `sha256:${sha256Hex(buffer)}`, bytes: buffer.length, name, ...extra };
+    world.attachments.set(`${kind}:${ref.attachmentId}`, { data: buffer, ref });
+    return ref;
+  };
+  world.file = (relative, content) => {
+    const full = path.join(world.defaultDir, relative);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    return full;
+  };
+  return world;
+}
+
+async function setup(t, engineConfig = {}) {
+  const tempBase = process.env.PC_SYNC_TEST_TMP || path.join(os.tmpdir(), 'dsh-pc-sync-tests');
+  fs.mkdirSync(tempBase, { recursive: true });
+  const root = fs.mkdtempSync(path.join(tempBase, 'run-'));
+  t.after(() => {
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      // best-effort cleanup of temp test data
+    }
+  });
+  const remote = path.join(root, 'remote.git');
+  fs.mkdirSync(remote, { recursive: true });
+  await runGit(gitPath, ['init', '--bare', '-b', 'main'], { cwd: remote });
+  const worldA = makeWorld(path.join(root, 'pc-a'), 'PC-A');
+  const worldB = makeWorld(path.join(root, 'pc-b'), 'PC-B');
+  for (const world of [worldA, worldB]) {
+    world.engine = new SyncEngine({
+      adapter: world.adapter,
+      dataDir: path.join(world.root, 'sync-data'),
+      gitPath,
+      config: {
+        pollIntervalMs: 120000,
+        maxFileBytes: 1024 * 1024,
+        maxAttachmentBytes: 10 * 1024 * 1024,
+        ...engineConfig,
+      },
+    });
+    await world.engine.init();
+    await world.engine.configure({ remoteUrl: remote, machineName: world.label, gitPath });
+  }
+  return { root, remote, a: worldA, b: worldB };
+}
+
+test('round trip, file merge, sequential continuation, and idempotence', async (t) => {
+  const { a, b } = await setup(t);
+  a.addSession('session-00000000-0000-4000-8000-000000000001', a.defaultDir, [ev(0, 'hello from A'), ev(1, 'reply from A')]);
+  a.file('notes.txt', 'base from A\n');
+  a.file('nested/data.json', '{"from":"A"}\n');
+
+  const firstA = await a.engine.syncNow('test');
+  assert.equal(firstA.ok, true);
+  assert.equal(firstA.stats.sessionsExported, 1);
+  assert.equal(firstA.stats.workspaceCommits, 1, JSON.stringify(firstA.warnings));
+
+  const firstB = await b.engine.syncNow('test');
+  assert.equal(firstB.ok, true);
+  assert.equal(firstB.stats.sessionsImported, 1);
+  assert.equal(b.sessions.get('session-00000000-0000-4000-8000-000000000001').events.length, 2);
+  assert.equal(b.sessions.get('session-00000000-0000-4000-8000-000000000001').header.cwd, b.defaultDir);
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'notes.txt'), 'utf8'), 'base from A\n');
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'nested/data.json'), 'utf8'), '{"from":"A"}\n');
+
+  // B continues the same session and changes files; A must receive both later.
+  b.appendLocal('session-00000000-0000-4000-8000-000000000001', [ev(2, 'continued on B'), ev(3, 'second on B')]);
+  b.file('notes.txt', 'updated on B\n');
+  b.file('new-from-b.txt', 'new B file\n');
+  const secondB = await b.engine.syncNow('test');
+  assert.equal(secondB.ok, true);
+  assert.equal(secondB.stats.workspaceCommits, 1);
+
+  const secondA = await a.engine.syncNow('test');
+  assert.equal(secondA.ok, true);
+  assert.equal(secondA.stats.sessionsUpdated, 1);
+  assert.equal(secondA.stats.sessionsBranched, 0);
+  assert.equal(a.sessions.get('session-00000000-0000-4000-8000-000000000001').events.length, 4);
+  assert.deepEqual(
+    a.sessions.get('session-00000000-0000-4000-8000-000000000001').events,
+    b.sessions.get('session-00000000-0000-4000-8000-000000000001').events,
+  );
+  assert.equal(fs.readFileSync(path.join(a.defaultDir, 'notes.txt'), 'utf8'), 'updated on B\n');
+  assert.equal(fs.readFileSync(path.join(a.defaultDir, 'new-from-b.txt'), 'utf8'), 'new B file\n');
+
+  const thirdA = await a.engine.syncNow('test');
+  const thirdB = await b.engine.syncNow('test');
+  assert.equal(thirdA.ok, true);
+  assert.equal(thirdB.ok, true);
+  assert.equal(a.sessions.size, 1);
+  assert.equal(b.sessions.size, 1);
+  assert.equal(a.engine.state.conflicts.length, 0);
+});
+
+test('attachments round-trip and local attachment references stay valid', async (t) => {
+  const { a, b } = await setup(t);
+  const fileRef = a.addAttachment('file', 'attachment bytes\n', 'report.txt');
+  const imageRef = a.addAttachment('image', Buffer.from('fake image bytes'), 'pic.png', { mediaType: 'image/png', width: 2, height: 2 });
+  a.addSession('session-attachments', a.defaultDir, [{
+    type: 'user/message',
+    seq: 0,
+    time: 1_700_000_000_000,
+    data: {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'see attached' },
+        { type: 'file', attachment: fileRef },
+        { type: 'image', attachment: imageRef },
+      ],
+    },
+  }]);
+  const resultA = await a.engine.syncNow('test');
+  assert.equal(resultA.ok, true);
+  assert.equal(resultA.stats.attachmentsUploaded, 2);
+
+  const resultB = await b.engine.syncNow('test');
+  assert.equal(resultB.ok, true);
+  assert.equal(resultB.stats.sessionsImported, 1);
+  assert.equal(resultB.stats.attachmentsImported, 2);
+  assert.deepEqual(Buffer.from(b.attachments.get(`file:${fileRef.attachmentId}`).data), Buffer.from('attachment bytes\n'));
+  assert.deepEqual(Buffer.from(b.attachments.get(`image:${imageRef.attachmentId}`).data), Buffer.from('fake image bytes'));
+  const blocks = b.sessions.get('session-attachments').events[0].data.content;
+  assert.equal(blocks[1].attachment.attachmentId, fileRef.attachmentId);
+  assert.equal(blocks[2].attachment.attachmentId, imageRef.attachmentId);
+  assert.equal(blocks[2].attachment.name, 'pic.png');
+  assert.equal(b.engine.state.conflicts.length, 0);
+});
+
+test('parallel edits produce conflict copies and deletions propagate', async (t) => {
+  const { a, b } = await setup(t);
+  a.file('doc.txt', 'base\n');
+  a.file('to-delete.txt', 'remove me\n');
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'doc.txt'), 'utf8'), 'base\n');
+
+  // Both edit doc.txt while disconnected.
+  a.file('doc.txt', 'version from A\n');
+  b.file('doc.txt', 'version from B\n');
+  // A deletes a file that B did not touch.
+  fs.rmSync(path.join(a.defaultDir, 'to-delete.txt'));
+  const resultA = await a.engine.syncNow('test');
+  assert.equal(resultA.ok, true);
+  const resultB = await b.engine.syncNow('test');
+  assert.equal(resultB.ok, true);
+  assert.equal(resultB.stats.conflictCopies, 1);
+  assert.equal(b.engine.state.conflicts.length, 1);
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'doc.txt'), 'utf8'), 'version from B\n');
+  const conflict = b.engine.state.conflicts[0];
+  assert.ok(conflict.copyPath.startsWith('doc.txt.conflict-'));
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, conflict.copyPath), 'utf8'), 'version from A\n');
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'doc.txt'), 'utf8').includes('<<<<'), false);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, 'to-delete.txt')), false);
+
+  // The conflict copy is ordinary synchronized content; A sees it after pulling.
+  const thirdB = await b.engine.syncNow('test');
+  assert.equal(thirdB.ok, true);
+  const thirdA = await a.engine.syncNow('test');
+  assert.equal(thirdA.ok, true);
+  assert.equal(fs.readFileSync(path.join(a.defaultDir, conflict.copyPath), 'utf8'), 'version from A\n');
+  assert.equal(fs.readFileSync(path.join(a.defaultDir, 'doc.txt'), 'utf8'), 'version from B\n');
+
+  // Acknowledging clears the notice without touching files.
+  await b.engine.acknowledgeConflicts();
+  assert.equal(b.engine.state.conflicts.length, 0);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, conflict.copyPath)), true);
+});
+
+test('delete-versus-modify conflicts preserve both sides instead of silently dropping work', async (t) => {
+  const { a, b } = await setup(t);
+  for (const name of ['deleted-remotely.txt', 'modified-remotely.txt']) {
+    a.file(name, 'base\n');
+  }
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+
+  // A deletes while B edits: B keeps its edited file.
+  fs.rmSync(path.join(a.defaultDir, 'deleted-remotely.txt'));
+  b.file('deleted-remotely.txt', 'edited locally\n');
+  await a.engine.syncNow('test');
+  const resultB = await b.engine.syncNow('test');
+  assert.equal(resultB.ok, true);
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'deleted-remotely.txt'), 'utf8'), 'edited locally\n');
+  const kept = b.engine.state.conflicts.find((item) => item.kind === 'remote-deleted-local-modified');
+  assert.ok(kept);
+  assert.equal(kept.path, 'deleted-remotely.txt');
+  assert.equal(kept.copyPath, null);
+  await b.engine.acknowledgeConflicts();
+  await b.engine.syncNow('test');
+  await a.engine.syncNow('test');
+
+  // B deletes while A edits: original path stays deleted and A's edited
+  // version is preserved in a conflict copy.
+  fs.rmSync(path.join(b.defaultDir, 'modified-remotely.txt'));
+  a.file('modified-remotely.txt', 'edited on A\n');
+  await a.engine.syncNow('test');
+  const secondB = await b.engine.syncNow('test');
+  assert.equal(secondB.ok, true);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, 'modified-remotely.txt')), false);
+  const copy = b.engine.state.conflicts.find((item) => item.kind === 'local-deleted-remote-modified');
+  assert.ok(copy);
+  assert.equal(copy.path, 'modified-remotely.txt');
+  assert.ok(copy.copyPath.startsWith('modified-remotely.txt.conflict-'));
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, copy.copyPath), 'utf8'), 'edited on A\n');
+});
+
+test('divergent sessions become separate branch copies and live sessions wait', async (t) => {
+  const { a, b } = await setup(t);
+  const originalId = 'session-00000000-0000-4000-8000-000000000002';
+  a.addSession(originalId, a.defaultDir, [ev(0, 'root'), ev(1, 'shared reply')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  // Both continue the same log independently.
+  a.appendLocal(originalId, [ev(2, 'continued on A')]);
+  b.appendLocal(originalId, [ev(2, 'continued on B')]);
+  await a.engine.syncNow('test');
+  const bAfter = await b.engine.syncNow('test');
+  assert.equal(bAfter.ok, true);
+  assert.equal(bAfter.stats.sessionsBranched, 1);
+  assert.equal(b.sessions.size, 2);
+  assert.equal(b.sessions.get(originalId).events[2].data.content[0].text, 'continued on B');
+  const branch = [...b.sessions.entries()].find(([id]) => id !== originalId);
+  assert.ok(branch);
+  assert.equal(branch[1].header.parentSession, originalId);
+  assert.equal(branch[1].events[2].data.content[0].text, 'continued on A');
+
+  // A receives B's divergent branch.
+  const aAfter = await a.engine.syncNow('test');
+  assert.equal(aAfter.ok, true);
+  assert.equal(a.sessions.size, 2);
+  const aBranch = [...a.sessions.entries()].find(([id]) => id !== originalId);
+  assert.equal(aBranch[1].events[2].data.content[0].text, 'continued on B');
+
+  // Further syncs do not create more copies.
+  await b.engine.syncNow('test');
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  assert.equal(a.sessions.size, 2);
+  assert.equal(b.sessions.size, 2);
+
+  // If the original branch continues on A, B extends the earlier branch copy
+  // instead of creating yet another copy.
+  a.appendLocal(originalId, [ev(3, 'A continues the original')]);
+  await a.engine.syncNow('test');
+  const extended = await b.engine.syncNow('test');
+  assert.equal(extended.ok, true);
+  assert.equal(extended.stats.sessionsUpdated, 1);
+  assert.equal(extended.stats.sessionsBranched, 0);
+  assert.equal(b.sessions.size, 2);
+  const extendedCopy = [...b.sessions.entries()].find(([id]) => id !== originalId);
+  assert.equal(extendedCopy[1].events.length, 4);
+  assert.equal(extendedCopy[1].events[3].data.content[0].text, 'A continues the original');
+
+  // A normal tail extension on a fresh session is applied when that session is not open on B.
+  const normalId = 'session-00000000-0000-4000-8000-000000000003';
+  a.addSession(normalId, a.defaultDir, [ev(0, 'normal root'), ev(1, 'normal reply')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  a.appendLocal(normalId, [ev(2, 'more from A')]);
+  await a.engine.syncNow('test');
+  b.live.add(normalId);
+  const waiting = await b.engine.syncNow('test');
+  assert.equal(waiting.ok, true);
+  assert.equal(waiting.stats.sessionsWaiting, 1);
+  assert.equal(b.sessions.get(normalId).events.length, 2);
+  b.live.delete(normalId);
+  const updated = await b.engine.syncNow('test');
+  assert.equal(updated.ok, true);
+  assert.equal(updated.stats.sessionsUpdated, 1);
+  assert.equal(b.sessions.get(normalId).events.length, 3);
+  assert.equal(b.sessions.get(normalId).events[2].data.content[0].text, 'more from A');
+});
+
+test('extra remote workspaces are created locally and excluded or oversized files are not uploaded', async (t) => {
+  const { a, b } = await setup(t, { maxFileBytes: 1024 });
+  const extraDir = path.join(a.root, 'extra');
+  fs.mkdirSync(extraDir, { recursive: true });
+  a.workspaces.push({ id: 'ws-extra', path: extraDir, title: 'Extra project' });
+  fs.writeFileSync(path.join(extraDir, 'plan.txt'), 'extra plan\n');
+  fs.writeFileSync(path.join(a.defaultDir, '.gitignore'), 'ignored-by-git.txt\n');
+  a.file('ignored-by-git.txt', 'not synced\n');
+  a.file('.env', 'TOP_SECRET=do-not-sync\n');
+  a.file('node_modules/pkg/index.js', 'not synced\n');
+  a.file('big.bin', Buffer.alloc(2000, 7));
+  a.file('ok.txt', 'keep\n');
+  const resultA = await a.engine.syncNow('test');
+  assert.equal(resultA.ok, true);
+  assert.ok(resultA.warnings.some((line) => line.includes('big.bin') && line.includes('超过')));
+  const resultB = await b.engine.syncNow('test');
+  assert.equal(resultB.ok, true);
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'ok.txt'), 'utf8'), 'keep\n');
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, '.gitignore'), 'utf8'), 'ignored-by-git.txt\n');
+  assert.equal(fs.existsSync(path.join(b.defaultDir, 'ignored-by-git.txt')), false);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, '.env')), false);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, 'node_modules', 'pkg', 'index.js')), false);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, 'big.bin')), false);
+  const extra = b.workspaces.find((ws) => path.basename(ws.path) === 'extra');
+  assert.ok(extra, 'remote extra workspace should be created locally');
+  assert.equal(extra.title, 'Extra project');
+  assert.equal(fs.readFileSync(path.join(extra.path, 'plan.txt'), 'utf8'), 'extra plan\n');
+  assert.ok(resultB.stats.workspacesCreated >= 1);
+});
+
+test('remote URLs with inline credentials are rejected', async () => {
+  const { validateRemoteUrl } = await import('../lib/sync-engine.js');
+  assert.throws(() => validateRemoteUrl('https://user:token@github.com/name/repo.git'), /凭据/);
+  assert.equal(validateRemoteUrl('https://github.com/name/repo.git'), 'https://github.com/name/repo.git');
+  assert.equal(validateRemoteUrl('git@github.com:name/repo.git'), 'git@github.com:name/repo.git');
+});
+
+test('an active conversation allows a backup-only sync and the next idle sync is complete', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000004';
+  a.addSession(id, a.defaultDir, [ev(0, 'started while active')]);
+  a.file('backup.txt', 'backed up\n');
+  a.running = true;
+  const partial = await a.engine.syncNow('test');
+  assert.equal(partial.ok, true);
+  assert.equal(partial.partial, true);
+  assert.equal(partial.stats.sessionsExported, 1);
+  assert.equal(partial.stats.workspaceCommits, 0);
+  assert.ok(partial.warnings.some((line) => line.includes('仅备份')));
+  assert.equal(Object.keys(a.engine.state.workspaceMap).length, 0);
+  assert.equal(fs.existsSync(path.join(a.defaultDir, '.dsh-pc-sync', 'workspaces')), false);
+
+  a.running = false;
+  const full = await a.engine.syncNow('test');
+  assert.equal(full.ok, true);
+  assert.equal(Boolean(full.partial), false);
+  assert.ok(full.stats.workspaceCommits >= 1);
+  assert.ok(Object.keys(a.engine.state.workspaceMap).length >= 1);
+  assert.equal(fs.existsSync(path.join(a.defaultDir, '.dsh-pc-sync', 'workspaces')), true);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, '.dsh-pc-sync')), false);
+
+  const resultB = await b.engine.syncNow('test');
+  assert.equal(resultB.ok, true);
+  assert.equal(b.sessions.size, 1);
+  assert.equal(fs.readFileSync(path.join(b.defaultDir, 'backup.txt'), 'utf8'), 'backed up\n');
+});

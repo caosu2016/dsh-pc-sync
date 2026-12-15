@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Cross-PC sync",
+    "description": "Sync DeepSeek Harness sessions, session attachments, and workspace files across PCs through your own private Git repository. After enabling, open Plugins → Cross-PC sync and enter the repository URL. GitHub sign-in and Git for Windows are required. Intended for one active PC at a time. Concurrent file edits keep the local version and save the remote version as a .conflict copy; divergent session logs are kept as a separate session copy. API keys, model settings, and plugin configuration are never synced, but session logs and tool output are uploaded to the repository. Does not provide end-to-end encryption."
+  }
+}
