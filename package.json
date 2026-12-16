@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-pc-sync",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "description": "Sync DeepSeek Harness sessions, attachments, and workspace files across PCs through your own private Git repository.",
   "license": "MIT",

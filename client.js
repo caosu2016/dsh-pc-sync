@@ -17,6 +17,12 @@ window.__ModuleLoader__.load({
         remotePlaceholder: 'https://github.com/你的用户名/仓库名.git',
         machineLabel: '这台 PC 的名称',
         machinePlaceholder: '例如：办公室电脑',
+        syncIntervalLabel: '自动同步间隔（分钟）',
+        syncIntervalHelp: '定时自动同步的运行间隔，默认 30 分钟，可设置 1–1440 分钟。启动后和每轮对话结束后的自动同步仍会按既有规则触发。',
+        syncIntervalSave: '保存间隔',
+        syncIntervalSaving: '保存中…',
+        syncIntervalSaved: '已保存，后续定时同步将按新间隔运行。',
+        syncIntervalInvalid: '请输入 1–1440 的整数分钟。',
         gitLabel: 'Git 可执行文件路径（可选）',
         gitPlaceholder: '留空则自动查找',
         gitMissing: '未找到 Git。请安装 Git for Windows，或填写 Git 可执行文件路径。',
@@ -126,6 +132,12 @@ window.__ModuleLoader__.load({
         remotePlaceholder: 'https://github.com/your-name/your-repo.git',
         machineLabel: 'Name for this PC',
         machinePlaceholder: 'For example: Office PC',
+        syncIntervalLabel: 'Automatic sync interval (minutes)',
+        syncIntervalHelp: 'Interval for scheduled automatic syncs. Default 30 minutes; valid range is 1–1440 minutes. Startup and end-of-turn automatic syncs still follow their existing rules.',
+        syncIntervalSave: 'Save interval',
+        syncIntervalSaving: 'Saving…',
+        syncIntervalSaved: 'Saved. Future scheduled syncs will use the new interval.',
+        syncIntervalInvalid: 'Enter a whole number of minutes from 1 to 1440.',
         gitLabel: 'Git executable (optional)',
         gitPlaceholder: 'Leave blank to detect automatically',
         gitMissing: 'Git was not found. Install Git for Windows, or enter the Git executable path.',
@@ -273,6 +285,8 @@ window.__ModuleLoader__.load({
       const [remote, setRemote] = useState('');
       const [machine, setMachine] = useState('');
       const [gitPath, setGitPath] = useState('');
+      const [intervalMinutes, setIntervalMinutes] = useState('30');
+      const [intervalNotice, setIntervalNotice] = useState('');
       const formReady = useRef(false);
       const inFlight = useRef(false);
       const mounted = useRef(true);
@@ -332,6 +346,10 @@ window.__ModuleLoader__.load({
         setMachine(state.machineName || state.defaults?.machineName || '');
         setGitPath(state.gitPath || '');
       }, [state]);
+
+      useEffect(() => {
+        if (state) setIntervalMinutes(String(state.syncIntervalMinutes ?? 30));
+      }, [state?.syncIntervalMinutes]);
 
       const refreshNow = useCallback(async () => {
         inFlight.current = false;
@@ -396,6 +414,30 @@ window.__ModuleLoader__.load({
           setActionError(error.message || tr('errorUnknown'));
         } finally {
           setPending('');
+        }
+      }
+
+      async function handleSaveInterval() {
+        if (pending) return;
+        const minutes = Number(intervalMinutes);
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+          setActionError(tr('syncIntervalInvalid'));
+          return;
+        }
+        setPending('interval');
+        setActionError('');
+        setIntervalNotice('');
+        try {
+          const result = await request('/sync-interval', { method: 'POST', body: { minutes } });
+          setState(result.state);
+          setIntervalMinutes(String(result.state.syncIntervalMinutes ?? minutes));
+          setIntervalNotice(tr('syncIntervalSaved'));
+        } catch (error) {
+          if (error.data?.state) setState(error.data.state);
+          setActionError(error.message || tr('errorUnknown'));
+        } finally {
+          setPending('');
+          void refreshNow();
         }
       }
 
@@ -543,6 +585,25 @@ window.__ModuleLoader__.load({
             h('span', { style: muted }, tr('thisPc')),
             h('span', { style: breakWord }, state.machineName),
           ),
+        ),
+
+        h('section', { style: { display: 'grid', gap: '6px', minWidth: 0 } },
+          h('label', { htmlFor: 'pc-sync-interval', style: { fontSize: '13px', fontWeight: 500 } }, tr('syncIntervalLabel')),
+          h('div', { style: row },
+            h('input', {
+              id: 'pc-sync-interval', className: 'pc-sync-input', type: 'number', min: 1, max: 1440, step: 1, inputMode: 'numeric',
+              value: intervalMinutes, disabled: pending !== '',
+              onChange: (event) => { setIntervalMinutes(event.target.value); setIntervalNotice(''); },
+              style: { width: '130px' },
+            }),
+            h('span', { style: muted }, '1–1440'),
+            h('button', {
+              type: 'button', className: 'pc-sync-btn',
+              onClick: handleSaveInterval, disabled: pending !== '' || !intervalMinutes.trim(),
+            }, pending === 'interval' ? tr('syncIntervalSaving') : tr('syncIntervalSave')),
+          ),
+          h('p', { style: muted }, tr('syncIntervalHelp')),
+          intervalNotice ? h('div', { role: 'status', style: callout('success') }, intervalNotice) : null,
         ),
 
         fetchError ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('fetchErrorPrefix') + fetchError) : null,

@@ -697,3 +697,18 @@ test('manual full backup can restore corrupted local data and turns off automati
   assert.equal(a.engine.state.paused, true);
   assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).paused, true);
 });
+
+test('sync interval defaults to 30 minutes and accepts only whole minutes in range', async (t) => {
+  const { a } = await setup(t);
+  assert.equal(a.engine.publicState().syncIntervalMinutes, 30);
+  assert.equal(a.engine.publicState().autoIntervalSec, 30 * 60);
+  assert.equal(a.engine.autoSyncIntervalMs(), 30 * 60 * 1000);
+  const state = a.engine.setSyncIntervalMinutes(45);
+  assert.equal(state.syncIntervalMinutes, 45);
+  assert.equal(a.engine.autoSyncIntervalMs(), 45 * 60 * 1000);
+  assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).syncIntervalMinutes, 45);
+  for (const invalid of [0, 1.5, 1441, 'abc', null]) {
+    assert.throws(() => a.engine.setSyncIntervalMinutes(invalid), /1–1440/);
+  }
+  assert.equal(a.engine.state.syncIntervalMinutes, 45);
+});
