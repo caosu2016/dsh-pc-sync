@@ -70,6 +70,37 @@ window.__ModuleLoader__.load({
         sessionsErrorPrefix: '无法读取本地会话列表：',
         trashErrorPrefix: '无法读取回收站：',
         syncAfterChangeFailed: '本地操作已完成，但同步失败：',
+        updateTitle: '插件版本更新',
+        updateDescription: '每次同步前会自动检查 GitHub 上是否有新版插件。发现更新时暂停同步 Git 仓库，避免版本不一致。',
+        updateCurrent: '当前版本',
+        updateLatest: '最新版本',
+        updateCheck: '检查更新',
+        updateAction: '更新插件到最新版',
+        updateChecking: '正在检查…',
+        updateApplying: '正在下载并更新…',
+        updateSuccess: '新版本已下载并应用，请重启 DSH 完成更新。',
+        updateNone: '已是最新版本。',
+        updateRestartPending: '更新已下载，请重启 DSH 完成更新。',
+        updateCheckFailed: '检查更新失败：',
+        updateRestartRequired: '需要重启 DSH 生效',
+        ignoreAction: '停止同步',
+        unignoreAction: '恢复同步',
+        sessionIgnoredBadge: '已停止同步',
+        confirmIgnore: '停止同步后，这个会话不会进入 Git 仓库，也不会被远端版本覆盖。确定继续吗？',
+        sessionsHelpMore: '正在使用的会话不能删除。「停止同步」只影响本机：会话保留在本地，不再上传、导入或随同步更新。',
+        backupsTitle: '全量备份与还原',
+        backupsHelp: '手动创建本地全量备份，包含会话、附件、工作区登记、投影缓存和插件状态。还原会替换本地数据并关闭自动同步；还原后请重启 DSH。',
+        createBackup: '创建全量备份',
+        creatingBackup: '正在备份…',
+        restoreBackup: '还原此备份',
+        confirmRestore: '还原会覆盖当前本地会话、附件和工作区登记，并关闭自动同步。确定继续吗？',
+        restoringBackup: '正在还原…',
+        noBackups: '还没有手动备份。',
+        backupCreatedAt: '创建时间',
+        backupSessions: '会话数',
+        backupSize: '大小',
+        backupRestored: '备份已还原，自动同步已关闭。请重启 DSH 使数据生效，确认正常后再手动启用自动同步。',
+        backupsErrorPrefix: '无法读取备份列表：',
         footerNote: '自动同步会在每轮对话结束后、启动后和定时轮询时运行。有会话正在运行时不会应用文件变化；仍打开的会话收到远端更新后，需要重启 DSH 才会写入本机副本。',
         loading: '正在读取同步状态…',
         fetchErrorPrefix: '读取同步状态失败：',
@@ -147,6 +178,37 @@ window.__ModuleLoader__.load({
         sessionsErrorPrefix: 'Could not read local sessions: ',
         trashErrorPrefix: 'Could not read recycle bin: ',
         syncAfterChangeFailed: 'The local change succeeded, but sync failed: ',
+        updateTitle: 'Plugin version update',
+        updateDescription: 'Each sync checks GitHub for a newer plugin version first. When an update exists, Git sync pauses to avoid version mismatch.',
+        updateCurrent: 'Current version',
+        updateLatest: 'Latest version',
+        updateCheck: 'Check for updates',
+        updateAction: 'Update plugin to latest',
+        updateChecking: 'Checking…',
+        updateApplying: 'Downloading and applying…',
+        updateSuccess: 'The new version was downloaded and applied. Restart DSH to finish updating.',
+        updateNone: 'You are on the latest version.',
+        updateRestartPending: 'An update is downloaded. Restart DSH to finish updating.',
+        updateCheckFailed: 'Update check failed: ',
+        updateRestartRequired: 'Restart DSH to apply',
+        ignoreAction: 'Stop syncing',
+        unignoreAction: 'Resume syncing',
+        sessionIgnoredBadge: 'Sync stopped',
+        confirmIgnore: 'After stopping sync this session will not enter the Git repository and will not be overwritten by remote versions. Continue?',
+        sessionsHelpMore: 'Sessions in use cannot be deleted. “Stop syncing” is local only: the session stays on this PC and is no longer uploaded, imported, or updated by sync.',
+        backupsTitle: 'Full backup and restore',
+        backupsHelp: 'Create manual local full backups containing sessions, attachments, workspace registry, projection cache, and plugin state. Restore replaces local data and turns off automatic sync; restart DSH afterwards.',
+        createBackup: 'Create full backup',
+        creatingBackup: 'Backing up…',
+        restoreBackup: 'Restore this backup',
+        confirmRestore: 'Restore replaces current local sessions, attachments, and workspace registry and turns off automatic sync. Continue?',
+        restoringBackup: 'Restoring…',
+        noBackups: 'No manual backups yet.',
+        backupCreatedAt: 'Created',
+        backupSessions: 'Sessions',
+        backupSize: 'Size',
+        backupRestored: 'Backup restored and automatic sync is off. Restart DSH to apply the restored data, then re-enable automatic sync when ready.',
+        backupsErrorPrefix: 'Could not read backups: ',
         footerNote: 'Automatic sync runs after each turn, shortly after startup, and periodically. File changes are not applied while a conversation is running. Updates to a session that is still open in DSH are written after DSH restarts.',
         loading: 'Reading sync status…',
         fetchErrorPrefix: 'Could not read sync status: ',
@@ -349,15 +411,29 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function runSessionAction(endpoint, sessionId, confirmKey) {
-        if (pending || !state || state.busy) return;
-        if (confirmKey && !window.confirm(tr(confirmKey))) return;
-        setPending('session');
+      async function handleCheckUpdate() {
+        if (pending) return;
+        setPending('check-update');
         setActionError('');
         try {
-          const result = await request(endpoint, { method: 'POST', body: { sessionId } });
+          const result = await request('/check-update', { method: 'POST', body: {} });
           setState(result.state);
-          if (result.syncError) setActionError(tr('syncAfterChangeFailed') + result.syncError);
+        } catch (error) {
+          if (error.data?.state) setState(error.data.state);
+          setActionError(error.message || tr('errorUnknown'));
+        } finally {
+          setPending('');
+          void refreshNow();
+        }
+      }
+
+      async function handlePluginUpdate() {
+        if (pending) return;
+        setPending('plugin-update');
+        setActionError('');
+        try {
+          const result = await request('/plugin-update', { method: 'POST', body: {} });
+          if (result.state) setState(result.state);
         } catch (error) {
           if (error.data?.state) setState(error.data.state);
           setActionError(error.message || tr('errorUnknown'));
@@ -470,6 +546,44 @@ window.__ModuleLoader__.load({
         fetchError ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('fetchErrorPrefix') + fetchError) : null,
         actionError ? h('div', { role: 'alert', style: callout('error') }, actionError) : null,
 
+        h('section', { style: { display: 'grid', gap: '8px', minWidth: 0 } },
+          h('div', { style: row },
+            h('h3', null, tr('updateTitle')),
+            h('span', { style: pill }, tr('updateCurrent') + ' ' + (state.update?.currentVersion || state.pluginVersion || '—')),
+            state.update?.latestVersion
+              ? h('span', { style: pill }, tr('updateLatest') + ' ' + state.update.latestVersion)
+              : null,
+          ),
+          h('p', { style: muted }, tr('updateDescription')),
+          state.update?.available
+            ? h('div', { role: 'status', style: callout('warn') },
+                h('strong', { style: { fontSize: '12px' } }, tr('updateCurrent') + ' ' + (state.update.currentVersion || '—') + ' → ' + tr('updateLatest') + ' ' + state.update.latestVersion),
+                h('span', { style: breakWord }, tr('updateDescription')),
+              )
+            : null,
+          state.update?.restartPending
+            ? h('div', { role: 'status', style: callout('warn') }, tr('updateRestartPending'))
+            : null,
+          state.update?.error
+            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('updateCheckFailed') + state.update.error)
+            : null,
+          state.update && !state.update.available && !state.update.restartPending && !state.update.error && state.update.checkedAt
+            ? h('p', { style: muted }, tr('updateNone'))
+            : null,
+          h('div', { style: row },
+            h('button', {
+              type: 'button', className: 'pc-sync-btn',
+              onClick: handleCheckUpdate, disabled: pending !== '' || busy,
+            }, pending === 'check-update' ? tr('updateChecking') : tr('updateCheck')),
+            state.update?.available
+              ? h('button', {
+                  type: 'button', className: 'pc-sync-btn pc-sync-btn-primary',
+                  onClick: handlePluginUpdate, disabled: pending !== '' || busy,
+                }, pending === 'plugin-update' ? tr('updateApplying') : tr('updateAction'))
+              : null,
+          ),
+        ),
+
         h('section', { style: { display: 'grid', gap: '10px', minWidth: 0 } },
           h('h3', null, tr('recentResult')),
           !last
@@ -537,71 +651,6 @@ window.__ModuleLoader__.load({
               )
             : h('p', { style: muted }, tr('noWorkspaces')),
         ),
-        h('section', { style: { display: 'grid', gap: '8px', minWidth: 0 } },
-          h('div', { style: row },
-            h('h3', null, tr('sessionsTitle')),
-            h('span', { style: pill }, String(state.sessions?.length || 0)),
-          ),
-          h('p', { style: muted }, tr('sessionsHelp')),
-          state.sessionsError
-            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('sessionsErrorPrefix') + state.sessionsError)
-            : null,
-          state.sessions && state.sessions.length > 0
-            ? h('div', { style: { display: 'grid', gap: '8px' } },
-                ...state.sessions.map((session) => h('div', {
-                  key: session.id,
-                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 },
-                },
-                  h('div', { style: { display: 'grid', gap: '2px', minWidth: 0 } },
-                    h('span', { style: { fontWeight: 500, ...breakWord } }, session.title || tr('sessionUntitled')),
-                    h('code', { style: { ...muted, ...breakWord } }, session.id),
-                  ),
-                  h('button', {
-                    type: 'button', className: 'pc-sync-btn', disabled: Boolean(state.busy) || pending !== '',
-                    onClick: () => { void runSessionAction('/trash-session', session.id, 'confirmDelete'); },
-                  }, tr('deleteSession')),
-                )),
-              )
-            : h('p', { style: muted }, tr('noSessions')),
-        ),
-        h('section', { style: { display: 'grid', gap: '8px', minWidth: 0 } },
-          h('div', { style: row },
-            h('h3', null, tr('trashTitle')),
-            h('span', { style: pill }, String(state.trash?.length || 0)),
-          ),
-          h('p', { style: muted }, tr('trashHelp')),
-          state.trashError
-            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('trashErrorPrefix') + state.trashError)
-            : null,
-          state.trash && state.trash.length > 0
-            ? h('div', { style: { display: 'grid', gap: '8px' } },
-                ...state.trash.map((session) => h('div', {
-                  key: session.sessionId,
-                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 },
-                },
-                  h('div', { style: { display: 'grid', gap: '2px', minWidth: 0 } },
-                    h('span', { style: { fontWeight: 500, ...breakWord } }, session.title || tr('sessionUntitled')),
-                    h('code', { style: { ...muted, ...breakWord } }, session.sessionId),
-                    h('span', { style: muted },
-                      tr('deletedAt') + ' ' + (() => {
-                        try { return new Date(session.deletedAt).toLocaleString(); } catch { return session.deletedAt; }
-                      })(),
-                    ),
-                  ),
-                  h('div', { style: row },
-                    h('button', {
-                      type: 'button', className: 'pc-sync-btn', disabled: Boolean(state.busy) || pending !== '',
-                      onClick: () => { void runSessionAction('/restore-trash', session.sessionId); },
-                    }, tr('restoreSession')),
-                    h('button', {
-                      type: 'button', className: 'pc-sync-btn', disabled: Boolean(state.busy) || pending !== '',
-                      onClick: () => { void runSessionAction('/purge-trash', session.sessionId, 'confirmPurge'); },
-                    }, tr('purgeSession')),
-                  ),
-                )),
-              )
-            : h('p', { style: muted }, tr('noTrash')),
-        ),
         h('p', { style: muted }, tr('footerNote')),
       );
 
@@ -648,6 +697,244 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function formatBytes(value) {
+      let size = Number(value) || 0;
+      const units = ['B', 'KiB', 'MiB', 'GiB'];
+      let unit = 0;
+      while (size >= 1024 && unit < units.length - 1) {
+        size /= 1024;
+        unit += 1;
+      }
+      return (unit === 0 ? Math.round(size) : size.toFixed(1)) + ' ' + units[unit];
+    }
+
+    function LocalDataPanel({ t }) {
+      const tr = useCallback((key) => {
+        const value = typeof t === 'function' ? t(key) : undefined;
+        return typeof value === 'string' && value !== key ? value : (STRINGS.zh[key] ?? key);
+      }, [t]);
+      const [state, setState] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [fetchError, setFetchError] = useState('');
+      const [actionError, setActionError] = useState('');
+      const [notice, setNotice] = useState('');
+      const [pending, setPending] = useState('');
+      const inFlight = useRef(false);
+      const mounted = useRef(true);
+
+      const request = useCallback(async (endpoint, options = {}) => {
+        const response = await fetch(API + endpoint, {
+          method: options.method || 'GET',
+          credentials: 'same-origin',
+          headers: options.body ? { 'content-type': 'application/json' } : undefined,
+          body: options.body ? JSON.stringify(options.body) : undefined,
+        });
+        let data = null;
+        try {
+          data = await response.json();
+        } catch {
+          throw new Error('HTTP ' + response.status);
+        }
+        if (!response.ok || data?.ok === false) {
+          const error = new Error(data?.error || ('HTTP ' + response.status));
+          error.data = data;
+          throw error;
+        }
+        return data;
+      }, []);
+
+      const refresh = useCallback(async () => {
+        if (inFlight.current) return;
+        inFlight.current = true;
+        try {
+          const data = await request('/state');
+          if (mounted.current) {
+            setState(data.state);
+            setFetchError('');
+          }
+        } catch (error) {
+          if (mounted.current) setFetchError(error.message || String(error));
+        } finally {
+          inFlight.current = false;
+          if (mounted.current) setLoading(false);
+        }
+      }, [request]);
+
+      useEffect(() => {
+        mounted.current = true;
+        void refresh();
+        const timer = setInterval(() => { void refresh(); }, 2200);
+        return () => {
+          mounted.current = false;
+          clearInterval(timer);
+        };
+      }, [refresh]);
+
+      const refreshNow = useCallback(async () => {
+        inFlight.current = false;
+        await refresh();
+      }, [refresh]);
+
+      async function runAction(endpoint, body, confirmKey) {
+        if (pending) return;
+        if (confirmKey && !window.confirm(tr(confirmKey))) return;
+        setPending(endpoint);
+        setActionError('');
+        setNotice('');
+        try {
+          const result = await request(endpoint, { method: 'POST', body });
+          if (result.state) setState(result.state);
+          if (endpoint === '/backup-restore') setNotice(tr('backupRestored'));
+        } catch (error) {
+          if (error.data?.state) setState(error.data.state);
+          setActionError(error.message || tr('errorUnknown'));
+        } finally {
+          setPending('');
+          void refreshNow();
+        }
+      }
+
+      if (!state) {
+        return h('div', { className: 'pc-sync-root' },
+          h('style', null, CSS),
+          h('div', { className: 'pc-sync-card' },
+            h('div', { style: row },
+              fetchError
+                ? h('span', null, tr('fetchErrorPrefix') + fetchError)
+                : h('span', null, loading ? tr('loading') : tr('noSessions')),
+            ),
+          ),
+        );
+      }
+
+      const formatDate = (value) => {
+        try { return new Date(value).toLocaleString(); } catch { return String(value); }
+      };
+      const disabled = pending !== '';
+      const sessions = state.sessions || [];
+      const trash = state.trash || [];
+      const backups = state.backups || [];
+
+      return h('div', { className: 'pc-sync-root' },
+        h('style', null, CSS),
+        h('div', { className: 'pc-sync-card', 'aria-busy': disabled },
+          h('div', { style: { display: 'grid', gap: '5px' } },
+            h('div', { style: row },
+              h('h3', null, tr('sessionsTitle')),
+              h('span', { style: pill }, String(sessions.length)),
+            ),
+            h('p', { style: muted }, tr('sessionsHelp')),
+            h('p', { style: muted }, tr('sessionsHelpMore')),
+          ),
+          fetchError ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('fetchErrorPrefix') + fetchError) : null,
+          actionError ? h('div', { role: 'alert', style: callout('error') }, actionError) : null,
+          notice ? h('div', { role: 'status', style: callout('success') }, notice) : null,
+          state.sessionsError
+            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('sessionsErrorPrefix') + state.sessionsError)
+            : null,
+          sessions.length > 0
+            ? h('div', { style: { display: 'grid', gap: '8px' } },
+                ...sessions.map((session) => h('div', {
+                  key: session.id,
+                  style: { display: 'grid', gap: '7px', padding: '10px', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '10px', minWidth: 0 },
+                },
+                  h('div', { style: { display: 'grid', gap: '2px', minWidth: 0 } },
+                    h('div', { style: row },
+                      h('span', { style: { fontWeight: 500, ...breakWord } }, session.title || tr('sessionUntitled')),
+                      session.ignored ? h('span', { style: pill }, tr('sessionIgnoredBadge')) : null,
+                    ),
+                    h('code', { style: { ...muted, ...breakWord } }, session.id),
+                  ),
+                  h('div', { style: row },
+                    h('button', {
+                      type: 'button', className: 'pc-sync-btn', disabled,
+                      onClick: () => { void runAction('/trash-session', { sessionId: session.id }, 'confirmDelete'); },
+                    }, tr('deleteSession')),
+                    session.ignored
+                      ? h('button', {
+                          type: 'button', className: 'pc-sync-btn', disabled,
+                          onClick: () => { void runAction('/ignore-session', { sessionId: session.id, ignored: false }); },
+                        }, tr('unignoreAction'))
+                      : h('button', {
+                          type: 'button', className: 'pc-sync-btn', disabled,
+                          onClick: () => { void runAction('/ignore-session', { sessionId: session.id, ignored: true }, 'confirmIgnore'); },
+                        }, tr('ignoreAction')),
+                  ),
+                )),
+              )
+            : h('p', { style: muted }, tr('noSessions')),
+
+          h('div', { style: { display: 'grid', gap: '5px', borderTop: '1px solid var(--dsw-alias-border-l1)', paddingTop: '14px' } },
+            h('div', { style: row },
+              h('h3', null, tr('trashTitle')),
+              h('span', { style: pill }, String(trash.length)),
+            ),
+            h('p', { style: muted }, tr('trashHelp')),
+          ),
+          state.trashError
+            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('trashErrorPrefix') + state.trashError)
+            : null,
+          trash.length > 0
+            ? h('div', { style: { display: 'grid', gap: '8px' } },
+                ...trash.map((session) => h('div', {
+                  key: session.sessionId,
+                  style: { display: 'grid', gap: '7px', padding: '10px', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '10px', minWidth: 0 },
+                },
+                  h('div', { style: { display: 'grid', gap: '2px', minWidth: 0 } },
+                    h('span', { style: { fontWeight: 500, ...breakWord } }, session.title || tr('sessionUntitled')),
+                    h('code', { style: { ...muted, ...breakWord } }, session.sessionId),
+                    h('span', { style: muted }, tr('deletedAt') + ' ' + formatDate(session.deletedAt)),
+                  ),
+                  h('div', { style: row },
+                    h('button', {
+                      type: 'button', className: 'pc-sync-btn', disabled,
+                      onClick: () => { void runAction('/restore-trash', { sessionId: session.sessionId }); },
+                    }, tr('restoreSession')),
+                    h('button', {
+                      type: 'button', className: 'pc-sync-btn', disabled,
+                      onClick: () => { void runAction('/purge-trash', { sessionId: session.sessionId }, 'confirmPurge'); },
+                    }, tr('purgeSession')),
+                  ),
+                )),
+              )
+            : h('p', { style: muted }, tr('noTrash')),
+
+          h('div', { style: { display: 'grid', gap: '7px', borderTop: '1px solid var(--dsw-alias-border-l1)', paddingTop: '14px' } },
+            h('h3', null, tr('backupsTitle')),
+            h('p', { style: muted }, tr('backupsHelp')),
+            h('div', { style: row },
+              h('button', {
+                type: 'button', className: 'pc-sync-btn', disabled,
+                onClick: () => { void runAction('/backup-create', {}); },
+              }, pending === '/backup-create' ? tr('creatingBackup') : tr('createBackup')),
+            ),
+            state.backupsError
+              ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('backupsErrorPrefix') + state.backupsError)
+              : null,
+            backups.length > 0
+              ? h('div', { style: { display: 'grid', gap: '8px' } },
+                  ...backups.map((backup) => h('div', {
+                    key: backup.id,
+                    style: { display: 'grid', gap: '6px', padding: '10px', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '10px', minWidth: 0 },
+                  },
+                    h('code', { style: breakWord }, backup.id),
+                    h('span', { style: muted },
+                      tr('backupCreatedAt') + ': ' + formatDate(backup.createdAt) + ' · ' + tr('backupSessions') + ': ' + String(backup.sessionCount || 0) + ' · ' + tr('backupSize') + ': ' + formatBytes(backup.totalBytes || 0),
+                    ),
+                    h('div', { style: row },
+                      h('button', {
+                        type: 'button', className: 'pc-sync-btn', disabled,
+                        onClick: () => { void runAction('/backup-restore', { backupId: backup.id }, 'confirmRestore'); },
+                      }, pending === '/backup-restore' ? tr('restoringBackup') : tr('restoreBackup')),
+                    ),
+                  )),
+                )
+              : h('p', { style: muted }, tr('noBackups')),
+          ),
+        ),
+      );
+    }
+
     function pathLeaf(value) {
       const parts = String(value || '').split(/[\\\\/]+/).filter(Boolean);
       return parts[parts.length - 1] || '';
@@ -661,7 +948,10 @@ window.__ModuleLoader__.load({
           name: 'plugins.bundle.config',
           key: '@local/dsh-pc-sync',
           locale: NAMESPACE,
-        }, (props) => h(SyncPanel, { t: props.t })));
+        }, (props) => h('div', { style: { display: 'grid', gap: '14px', width: '100%' } },
+          h(SyncPanel, { t: props.t }),
+          h(LocalDataPanel, { t: props.t }),
+        )));
       },
     };
   },

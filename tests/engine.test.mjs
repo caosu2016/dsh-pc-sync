@@ -576,3 +576,82 @@ test('a bare end-seed on a branch copy does not create a second duplicate', asyn
   assert.equal(repeated.stats.sessionsBranched, 0);
   assert.equal(b.sessions.size, 2);
 });
+
+test('sessions marked as not synced stay local and can be resumed', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000008';
+  a.addSession(id, a.defaultDir, [ev(0, 'private local session'), ev(1, 'local only')]);
+  await a.engine.setSessionIgnored(id, true);
+  assert.equal(a.sessions.has(id), true);
+  assert.equal(a.engine.publicState().ignoredSessions[id].state || Boolean(a.engine.publicState().ignoredSessions[id]), true);
+  const withheld = await a.engine.syncNow('test');
+  assert.equal(withheld.ok, true);
+  assert.equal(withheld.stats.sessionsExported, 0);
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), false);
+  const ui = await a.engine.publicUiState();
+  assert.equal(ui.sessions.find((session) => session.id === id)?.ignored, true);
+
+  await a.engine.setSessionIgnored(id, false);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), true);
+  assert.equal((await a.engine.publicUiState()).sessions.find((session) => session.id === id)?.ignored, false);
+});
+
+test('an available plugin update blocks Git sync before any export', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000009';
+  a.addSession(id, a.defaultDir, [ev(0, 'must not be exported while plugin update is available')]);
+  a.engine.pluginDir = path.join(a.root, 'fake-plugin-dir');
+  a.engine.runningVersion = '0.1.0';
+  a.engine.checkPluginUpdate = async () => {
+    a.engine.state.update = {
+      available: true, restartPending: false, currentVersion: '0.1.0', latestVersion: '9.9.9', checkedAt: new Date().toISOString(),
+    };
+    return a.engine.state.update;
+  };
+  const result = await a.engine.syncNow('auto');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'plugin-update-available');
+  assert.equal(result.stats.sessionsExported, 0);
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), false);
+});
+
+test('manual full backup can restore corrupted local data and turns off automatic sync', async (t) => {
+  const { a } = await setup(t);
+  const previousHome = process.env.DSH_HOME;
+  const fakeHome = path.join(a.root, 'fake-dsh-home');
+  const sessionFile = path.join(fakeHome, 'sessions', 'project', 'session-backup-test', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+  fs.writeFileSync(sessionFile, 'original-session-bytes');
+  const workspaceFile = path.join(fakeHome, 'storages', 'workspace.json');
+  fs.mkdirSync(path.dirname(workspaceFile), { recursive: true });
+  fs.writeFileSync(workspaceFile, '{"good":true}');
+  fs.mkdirSync(path.join(fakeHome, 'attachments'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, 'attachments', 'sample.bin'), Buffer.from([1, 2, 3]));
+  process.env.DSH_HOME = fakeHome;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+  });
+
+  const backup = a.engine.createBackup();
+  assert.equal(backup.sessionCount, 1);
+  assert.equal(a.engine.listBackups().some((item) => item.id === backup.id), true);
+  fs.writeFileSync(sessionFile, 'corrupted-session-bytes');
+  fs.writeFileSync(workspaceFile, '{"good":false}');
+  fs.rmSync(path.join(fakeHome, 'attachments', 'sample.bin'));
+  a.engine.state.paused = false;
+  a.engine.saveState();
+
+  const restored = await a.engine.restoreBackup(backup.id);
+  assert.equal(restored.restored, true);
+  assert.equal(restored.paused, true);
+  assert.equal(fs.readFileSync(sessionFile, 'utf8'), 'original-session-bytes');
+  assert.equal(fs.readFileSync(workspaceFile, 'utf8'), '{"good":true}');
+  assert.deepEqual([...fs.readFileSync(path.join(fakeHome, 'attachments', 'sample.bin'))], [1, 2, 3]);
+  assert.equal(a.engine.state.paused, true);
+  assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).paused, true);
+});

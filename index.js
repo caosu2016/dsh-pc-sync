@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createDshAdapter } from './lib/dsh-adapter.js';
 import { SyncEngine } from './lib/sync-engine.js';
 import { errorMessage } from './lib/util.js';
@@ -55,15 +56,10 @@ function readJsonBody(request) {
 }
 
 function createHttpHandler(engine, logger) {
-  const syncAfterSessionChange = async () => {
-    if (!engine.state.remoteUrl || engine.state.paused) return '';
-    try {
-      await engine.syncNow('manual');
-      return '';
-    } catch (error) {
-      logger(`sync after session change failed: ${errorMessage(error)}`);
-      return errorMessage(error);
-    }
+  const scheduleSync = () => {
+    if (!engine.state.remoteUrl || engine.state.paused) return;
+    // Session/recycle-bin actions must not wait for a long Git round trip.
+    void engine.syncNow('manual').catch((error) => logger(`background sync after session change failed: ${errorMessage(error)}`));
   };
 
   return async function handlePcSyncRequest(request, response) {
@@ -113,28 +109,18 @@ function createHttpHandler(engine, logger) {
         const body = await readJsonBody(request);
         const sessionId = String(body.sessionId || '').trim();
         if (!sessionId) throw new Error('缺少会话 ID');
-        if (engine.activeSync) await engine.activeSync.catch(() => {});
         await engine.trashLocalSession(sessionId);
-        const syncError = await syncAfterSessionChange();
-        sendJson(response, {
-          ok: true,
-          state: await engine.publicUiState(),
-          ...(syncError ? { syncError } : {}),
-        });
+        scheduleSync();
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
       if (method === 'POST' && endpoint === '/restore-trash') {
         const body = await readJsonBody(request);
         const sessionId = String(body.sessionId || '').trim();
         if (!sessionId) throw new Error('缺少会话 ID');
-        if (engine.activeSync) await engine.activeSync.catch(() => {});
         await engine.restoreTrashSession(sessionId);
-        const syncError = await syncAfterSessionChange();
-        sendJson(response, {
-          ok: true,
-          state: await engine.publicUiState(),
-          ...(syncError ? { syncError } : {}),
-        });
+        scheduleSync();
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
       if (method === 'POST' && endpoint === '/purge-trash') {
@@ -143,6 +129,36 @@ function createHttpHandler(engine, logger) {
         if (!sessionId) throw new Error('缺少会话 ID');
         await engine.purgeTrashSession(sessionId);
         sendJson(response, { ok: true, state: await engine.publicUiState() });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/ignore-session') {
+        const body = await readJsonBody(request);
+        const sessionId = String(body.sessionId || '').trim();
+        if (!sessionId) throw new Error('缺少会话 ID');
+        await engine.setSessionIgnored(sessionId, Boolean(body.ignored));
+        scheduleSync();
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/check-update') {
+        await engine.checkPluginUpdate();
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/plugin-update') {
+        const result = await engine.updatePlugin();
+        sendJson(response, { ok: true, ...result });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/backup-create') {
+        const backup = engine.createBackup();
+        sendJson(response, { ok: true, backup, state: await engine.publicUiState() });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/backup-restore') {
+        const body = await readJsonBody(request);
+        const result = await engine.restoreBackup(String(body.backupId || '').trim());
+        sendJson(response, { ok: true, ...result, state: await engine.publicUiState() });
         return;
       }
       sendJson(response, { ok: false, error: 'Not found' }, 404);
@@ -161,12 +177,14 @@ export async function apply(ctx, rawConfig = {}) {
   const logger = (...args) => console.info('[dsh-pc-sync]', ...args);
   const adapter = createDshAdapter(ctx, (...args) => logger(...args));
   const reposDir = config.reposDir ? String(config.reposDir) : '';
+  const pluginDir = path.dirname(fileURLToPath(import.meta.url));
   const engine = new SyncEngine({
     adapter,
     config,
     dataDir,
     reposDir,
     gitPath: String(config.gitPath || ''),
+    pluginDir,
     logger: (...args) => logger(...args),
   });
   await engine.init();
