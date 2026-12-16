@@ -188,6 +188,7 @@ export async function apply(ctx, rawConfig = {}) {
     logger: (...args) => logger(...args),
   });
   await engine.init();
+  await engine.reconcileTrashVisibility();
   await engine.startupPluginUpdateCheck();
 
   const handler = createHttpHandler(engine, (...args) => logger(...args));
