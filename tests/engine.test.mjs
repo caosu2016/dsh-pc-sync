@@ -729,3 +729,17 @@ test('the removed timer interval setting is dropped when loading old state', asy
   assert.equal('syncIntervalMinutes' in a.engine.publicState(), false);
   assert.equal('autoIntervalSec' in a.engine.publicState(), false);
 });
+
+test('Git for Windows astextplain textconv cannot block committing an Office file', async (t) => {
+  const { a, b } = await setup(t);
+  const relative = '工作台/资料/2027年发展规划草案.docx';
+  const bytes = Buffer.concat([Buffer.from('PK\x03\x04', 'binary'), Buffer.from('office-document-payload')]);
+  a.file(relative, bytes);
+  const first = await a.engine.syncNow('test');
+  assert.equal(first.ok, true);
+  assert.equal(first.stats.workspaceCommits, 1, JSON.stringify(first.warnings));
+  assert.equal(first.warnings.some((line) => line.includes('unsupported filetype') || line.includes('工作区“Test workspace”同步失败')), false);
+  const second = await b.engine.syncNow('test');
+  assert.equal(second.ok, true);
+  assert.deepEqual(fs.readFileSync(path.join(b.defaultDir, ...relative.split('/'))), bytes);
+});
