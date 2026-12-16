@@ -17,12 +17,14 @@ window.__ModuleLoader__.load({
         remotePlaceholder: 'https://github.com/你的用户名/仓库名.git',
         machineLabel: '这台 PC 的名称',
         machinePlaceholder: '例如：办公室电脑',
-        syncIntervalLabel: '自动同步间隔（分钟）',
-        syncIntervalHelp: '定时自动同步的运行间隔，默认 30 分钟，可设置 0–1440 分钟。设置为 0 时不执行定时同步；启动后、每轮对话结束后以及手动的同步仍会照常运行。',
-        syncIntervalSave: '保存间隔',
-        syncIntervalSaving: '保存中…',
-        syncIntervalSaved: '已保存，后续定时同步将按新间隔运行。',
-        syncIntervalInvalid: '请输入 0–1440 的整数分钟。',
+        syncTimingTitle: '自动同步时机',
+        syncTimingIntro: '本插件不按固定时间轮询，自动同步只在这些情况下运行：',
+        syncTimingStartup: 'DSH 启动后、本插件首次运行约 4 秒后尝试一次。',
+        syncTimingTurnEnd: '每轮对话结束后约 1.5 秒触发一次；短时间内的多次触发会合并。',
+        syncTimingManual: '点击「立即同步」，或保存同步设置并开始同步时，立即执行手动同步。',
+        syncTimingPause: '「自动同步」开关关闭时，启动后和回合结束后的自动同步都会被跳过；仍可点击「立即同步」。',
+        syncTimingRunning: '自动同步时如果检测到有会话正在运行，本次只备份本机会话与附件，不拉取远端会话；对话结束后的同步再做完整同步。',
+        syncTimingUpdate: '启动版本检查未通过时，自动同步会在本次 DSH 运行期间关闭；可手动重新开启，之后不再检查版本。',
         gitLabel: 'Git 可执行文件路径（可选）',
         gitPlaceholder: '留空则自动查找',
         gitMissing: '未找到 Git。请安装 Git for Windows，或填写 Git 可执行文件路径。',
@@ -108,7 +110,7 @@ window.__ModuleLoader__.load({
         backupSize: '大小',
         backupRestored: '备份已还原，自动同步已关闭。请重启 DSH 使数据生效，确认正常后再手动启用自动同步。',
         backupsErrorPrefix: '无法读取备份列表：',
-        footerNote: '自动同步会在每轮对话结束后、启动后和定时轮询时运行。有会话正在运行时不会应用文件变化；仍打开的会话收到远端更新后，需要重启 DSH 才会写入本机副本。',
+        footerNote: '自动同步的触发时机见上方「自动同步时机」。有会话正在运行时不会拉取远端会话或应用文件变化；仍打开的会话收到远端更新后，需要重启 DSH 才会写入本机副本。',
         loading: '正在读取同步状态…',
         fetchErrorPrefix: '读取同步状态失败：',
         stat_sessionsImported: '导入会话',
@@ -132,12 +134,14 @@ window.__ModuleLoader__.load({
         remotePlaceholder: 'https://github.com/your-name/your-repo.git',
         machineLabel: 'Name for this PC',
         machinePlaceholder: 'For example: Office PC',
-        syncIntervalLabel: 'Automatic sync interval (minutes)',
-        syncIntervalHelp: 'Interval for scheduled automatic syncs. Default 30 minutes; valid range is 0–1440 minutes. 0 disables periodic syncs only; startup, end-of-turn, and manual syncs still run.',
-        syncIntervalSave: 'Save interval',
-        syncIntervalSaving: 'Saving…',
-        syncIntervalSaved: 'Saved. Future scheduled syncs will use the new interval.',
-        syncIntervalInvalid: 'Enter a whole number of minutes from 0 to 1440.',
+        syncTimingTitle: 'When automatic sync runs',
+        syncTimingIntro: 'This plugin does not poll on a fixed interval. Automatic sync runs only in these situations:',
+        syncTimingStartup: 'About 4 seconds after DSH starts and this plugin first runs.',
+        syncTimingTurnEnd: 'About 1.5 seconds after a turn ends; rapid triggers are debounced into one.',
+        syncTimingManual: 'Immediately when you press “Sync now”, or when sync settings are saved and syncing starts.',
+        syncTimingPause: 'When the “Automatic sync” switch is off, startup and end-of-turn auto syncs are skipped; “Sync now” still works.',
+        syncTimingRunning: 'If a conversation is running during an automatic sync, it only backs up local sessions and attachments without pulling remote sessions; the sync after the turn performs a complete sync.',
+        syncTimingUpdate: 'If the startup version check fails, auto sync stays off for this DSH run; you may manually re-enable it, after which no further version checks run.',
         gitLabel: 'Git executable (optional)',
         gitPlaceholder: 'Leave blank to detect automatically',
         gitMissing: 'Git was not found. Install Git for Windows, or enter the Git executable path.',
@@ -223,7 +227,7 @@ window.__ModuleLoader__.load({
         backupSize: 'Size',
         backupRestored: 'Backup restored and automatic sync is off. Restart DSH to apply the restored data, then re-enable automatic sync when ready.',
         backupsErrorPrefix: 'Could not read backups: ',
-        footerNote: 'Automatic sync runs after each turn, shortly after startup, and periodically. File changes are not applied while a conversation is running. Updates to a session that is still open in DSH are written after DSH restarts.',
+        footerNote: 'See “When automatic sync runs” above for the triggers. While a conversation is running, remote sessions and file changes are not applied. Updates to a session that is still open in DSH are written after DSH restarts.',
         loading: 'Reading sync status…',
         fetchErrorPrefix: 'Could not read sync status: ',
         stat_sessionsImported: 'sessions imported',
@@ -285,8 +289,6 @@ window.__ModuleLoader__.load({
       const [remote, setRemote] = useState('');
       const [machine, setMachine] = useState('');
       const [gitPath, setGitPath] = useState('');
-      const [intervalMinutes, setIntervalMinutes] = useState('30');
-      const [intervalNotice, setIntervalNotice] = useState('');
       const formReady = useRef(false);
       const inFlight = useRef(false);
       const mounted = useRef(true);
@@ -346,10 +348,6 @@ window.__ModuleLoader__.load({
         setMachine(state.machineName || state.defaults?.machineName || '');
         setGitPath(state.gitPath || '');
       }, [state]);
-
-      useEffect(() => {
-        if (state) setIntervalMinutes(String(state.syncIntervalMinutes ?? 30));
-      }, [state?.syncIntervalMinutes]);
 
       const refreshNow = useCallback(async () => {
         inFlight.current = false;
@@ -414,30 +412,6 @@ window.__ModuleLoader__.load({
           setActionError(error.message || tr('errorUnknown'));
         } finally {
           setPending('');
-        }
-      }
-
-      async function handleSaveInterval() {
-        if (pending) return;
-        const minutes = Number(intervalMinutes);
-        if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
-          setActionError(tr('syncIntervalInvalid'));
-          return;
-        }
-        setPending('interval');
-        setActionError('');
-        setIntervalNotice('');
-        try {
-          const result = await request('/sync-interval', { method: 'POST', body: { minutes } });
-          setState(result.state);
-          setIntervalMinutes(String(result.state.syncIntervalMinutes ?? minutes));
-          setIntervalNotice(tr('syncIntervalSaved'));
-        } catch (error) {
-          if (error.data?.state) setState(error.data.state);
-          setActionError(error.message || tr('errorUnknown'));
-        } finally {
-          setPending('');
-          void refreshNow();
         }
       }
 
@@ -588,22 +562,14 @@ window.__ModuleLoader__.load({
         ),
 
         h('section', { style: { display: 'grid', gap: '6px', minWidth: 0 } },
-          h('label', { htmlFor: 'pc-sync-interval', style: { fontSize: '13px', fontWeight: 500 } }, tr('syncIntervalLabel')),
-          h('div', { style: row },
-            h('input', {
-              id: 'pc-sync-interval', className: 'pc-sync-input', type: 'number', min: 0, max: 1440, step: 1, inputMode: 'numeric',
-              value: intervalMinutes, disabled: pending !== '',
-              onChange: (event) => { setIntervalMinutes(event.target.value); setIntervalNotice(''); },
-              style: { width: '130px' },
-            }),
-            h('span', { style: muted }, '0–1440'),
-            h('button', {
-              type: 'button', className: 'pc-sync-btn',
-              onClick: handleSaveInterval, disabled: pending !== '' || !intervalMinutes.trim(),
-            }, pending === 'interval' ? tr('syncIntervalSaving') : tr('syncIntervalSave')),
+          h('h3', null, tr('syncTimingTitle')),
+          h('p', { style: muted }, tr('syncTimingIntro')),
+          h('ul', {
+            style: { margin: 0, paddingLeft: '20px', display: 'grid', gap: '4px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: 1.6 },
+          },
+            ...['syncTimingStartup', 'syncTimingTurnEnd', 'syncTimingManual', 'syncTimingPause', 'syncTimingRunning', 'syncTimingUpdate']
+              .map((key) => h('li', { key }, tr(key))),
           ),
-          h('p', { style: muted }, tr('syncIntervalHelp')),
-          intervalNotice ? h('div', { role: 'status', style: callout('success') }, intervalNotice) : null,
         ),
 
         fetchError ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('fetchErrorPrefix') + fetchError) : null,

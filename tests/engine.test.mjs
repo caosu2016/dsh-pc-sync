@@ -170,7 +170,6 @@ async function setup(t, engineConfig = {}) {
       dataDir: path.join(world.root, 'sync-data'),
       gitPath,
       config: {
-        pollIntervalMs: 120000,
         maxFileBytes: 1024 * 1024,
         maxAttachmentBytes: 10 * 1024 * 1024,
         ...engineConfig,
@@ -698,23 +697,12 @@ test('manual full backup can restore corrupted local data and turns off automati
   assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).paused, true);
 });
 
-test('sync interval defaults to 30 minutes; zero disables periodic sync only', async (t) => {
+test('the removed timer interval setting is dropped when loading old state', async (t) => {
   const { a } = await setup(t);
-  assert.equal(a.engine.publicState().syncIntervalMinutes, 30);
-  assert.equal(a.engine.publicState().autoIntervalSec, 30 * 60);
-  assert.equal(a.engine.autoSyncIntervalMs(), 30 * 60 * 1000);
-  const state = a.engine.setSyncIntervalMinutes(45);
-  assert.equal(state.syncIntervalMinutes, 45);
-  assert.equal(a.engine.autoSyncIntervalMs(), 45 * 60 * 1000);
-  assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).syncIntervalMinutes, 45);
-  const zero = a.engine.setSyncIntervalMinutes(0);
-  assert.equal(zero.syncIntervalMinutes, 0);
-  assert.equal(zero.autoIntervalSec, 0);
-  assert.equal(a.engine.autoSyncIntervalMs(), 0);
-  assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).syncIntervalMinutes, 0);
-  for (const invalid of [-1, 1.5, 1441, '5', 'abc', null]) {
-    assert.throws(() => a.engine.setSyncIntervalMinutes(invalid), /0–1440/);
-  }
-  assert.equal(a.engine.state.syncIntervalMinutes, 0);
-  assert.equal(a.engine.setSyncIntervalMinutes(1440).syncIntervalMinutes, 1440);
+  a.engine.state.syncIntervalMinutes = 45;
+  a.engine.saveState();
+  a.engine.loadState();
+  assert.equal('syncIntervalMinutes' in a.engine.state, false);
+  assert.equal('syncIntervalMinutes' in a.engine.publicState(), false);
+  assert.equal('autoIntervalSec' in a.engine.publicState(), false);
 });

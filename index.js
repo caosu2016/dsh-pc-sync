@@ -55,7 +55,7 @@ function readJsonBody(request) {
   });
 }
 
-function createHttpHandler(engine, logger, onIntervalChanged = () => {}) {
+function createHttpHandler(engine, logger) {
   const scheduleSync = () => {
     if (!engine.state.remoteUrl || engine.state.paused) return;
     // Session/recycle-bin actions must not wait for a long Git round trip.
@@ -97,13 +97,6 @@ function createHttpHandler(engine, logger, onIntervalChanged = () => {}) {
       if (method === 'POST' && endpoint === '/pause') {
         const body = await readJsonBody(request);
         await engine.setPaused(Boolean(body.paused));
-        sendJson(response, { ok: true, state: await engine.publicUiState() });
-        return;
-      }
-      if (method === 'POST' && endpoint === '/sync-interval') {
-        const body = await readJsonBody(request);
-        await engine.setSyncIntervalMinutes(body.minutes);
-        onIntervalChanged();
         sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
@@ -198,8 +191,7 @@ export async function apply(ctx, rawConfig = {}) {
   await engine.reconcileTrashVisibility();
   await engine.startupPluginUpdateCheck();
 
-  let rescheduleAuto = () => {};
-  const handler = createHttpHandler(engine, (...args) => logger(...args), () => rescheduleAuto());
+  const handler = createHttpHandler(engine, (...args) => logger(...args));
   ctx.effect(
     () => ctx.webServer.register({ kind: 'prefix', path: API_PREFIX, auth: 'required', handler }),
     'pc-sync: HTTP API',
@@ -212,23 +204,7 @@ export async function apply(ctx, rawConfig = {}) {
 
   ctx.effect(() => {
     let debounce = null;
-    let intervalTimer = null;
     const initial = setTimeout(triggerAuto, 4000);
-    const scheduleNext = () => {
-      if (intervalTimer) clearTimeout(intervalTimer);
-      intervalTimer = null;
-      const intervalMs = engine.autoSyncIntervalMs();
-      // 0 disables only the periodic timer; startup, end-of-turn and manual
-      // sync still use their existing paths.
-      if (intervalMs <= 0) return;
-      intervalTimer = setTimeout(() => {
-        intervalTimer = null;
-        triggerAuto();
-        scheduleNext();
-      }, intervalMs);
-    };
-    rescheduleAuto = scheduleNext;
-    scheduleNext();
     const off = ctx.on('session/event', (_session, event) => {
       if (event?.type !== 'turn/end') return;
       if (debounce) clearTimeout(debounce);
@@ -239,8 +215,6 @@ export async function apply(ctx, rawConfig = {}) {
     });
     return () => {
       clearTimeout(initial);
-      if (intervalTimer) clearTimeout(intervalTimer);
-      rescheduleAuto = () => {};
       if (debounce) clearTimeout(debounce);
       if (typeof off === 'function') off();
     };
