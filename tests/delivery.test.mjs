@@ -4,6 +4,7 @@ import {
   hasUnfinishedTurn,
   isLineagePrefix,
   lineageEventsDigest,
+  lineagePrefixRawLength,
   rewriteDeliverySessionIds,
 } from '../lib/util.js';
 
@@ -32,6 +33,17 @@ test('lineage comparisons ignore the local Session id but still compare everythi
   assert.equal(isLineagePrefix(original, copy), true);
   const changed = [{ ...copy[0], data: { ...copy[0].data, throughSeq: 9 } }];
   assert.notEqual(lineageEventsDigest(original), lineageEventsDigest(changed));
+});
+
+test('a bare end-seed appended by DSH does not change lineage identity', () => {
+  const content = [delivery(0, 'session-original')];
+  const appended = [...content, { type: 'session/end-seed', seq: 1, time: 1001, data: {} }];
+  assert.equal(lineageEventsDigest(content), lineageEventsDigest(appended));
+  assert.equal(isLineagePrefix(content, appended), true);
+  assert.equal(lineagePrefixRawLength(content, appended), content.length);
+  const advanced = [...content, { type: 'user/message', seq: 1, time: 1002, data: {} }];
+  assert.notEqual(lineageEventsDigest(content), lineageEventsDigest(advanced));
+  assert.equal(isLineagePrefix(content, advanced), true);
 });
 
 test('unfinished turn detection only waits while a turn is open', () => {

@@ -556,3 +556,23 @@ test('session deletion propagates through tombstones and can be restored', async
   assert.equal(b.engine.listTrashEntries().some((entry) => entry.sessionId === id), false);
   assert.equal(b.engine.state.tombstones[id].state, 'deleted');
 });
+
+test('a bare end-seed on a branch copy does not create a second duplicate', async (t) => {
+  const { a, b } = await setup(t);
+  const originalId = 'session-00000000-0000-4000-8000-000000000007';
+  a.addSession(originalId, a.defaultDir, [ev(0, 'root'), ev(1, 'shared')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  a.appendLocal(originalId, [ev(2, 'from A')]);
+  b.appendLocal(originalId, [ev(2, 'from B')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  const branch = [...b.sessions.entries()].find(([id]) => id !== originalId);
+  assert.ok(branch);
+  const branchLength = branch[1].events.length;
+  b.appendLocal(branch[0], [{ type: 'session/end-seed', seq: branchLength, time: 1_700_000_009_999, data: {} }]);
+  const repeated = await b.engine.syncNow('test');
+  assert.equal(repeated.ok, true);
+  assert.equal(repeated.stats.sessionsBranched, 0);
+  assert.equal(b.sessions.size, 2);
+});
