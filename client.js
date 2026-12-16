@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
         trashErrorPrefix: '无法读取回收站：',
         syncAfterChangeFailed: '本地操作已完成，但同步失败：',
         updateTitle: '插件版本更新',
-        updateDescription: '每次同步前会自动检查 GitHub 上是否有新版插件。发现更新时暂停同步 Git 仓库，避免版本不一致。',
+        updateDescription: 'DSH 启动后本插件首次运行时检查一次 GitHub 上的新版。发现更新或检查失败时会阻止同步并关闭自动同步；可以更新插件后重启，或手动重新开启自动同步（之后不再检查版本）。',
         updateCurrent: '当前版本',
         updateLatest: '最新版本',
         updateCheck: '检查更新',
@@ -83,6 +83,7 @@ window.__ModuleLoader__.load({
         updateRestartPending: '更新已下载，请重启 DSH 完成更新。',
         updateCheckFailed: '检查更新失败：',
         updateRestartRequired: '需要重启 DSH 生效',
+        startupCheckPaused: '启动版本检查未通过，自动同步已关闭。请先更新插件并重启 DSH，或手动开启自动同步。',
         ignoreAction: '停止同步',
         unignoreAction: '恢复同步',
         sessionIgnoredBadge: '已停止同步',
@@ -179,7 +180,7 @@ window.__ModuleLoader__.load({
         trashErrorPrefix: 'Could not read recycle bin: ',
         syncAfterChangeFailed: 'The local change succeeded, but sync failed: ',
         updateTitle: 'Plugin version update',
-        updateDescription: 'Each sync checks GitHub for a newer plugin version first. When an update exists, Git sync pauses to avoid version mismatch.',
+        updateDescription: 'Once when the plugin starts with DSH, it checks GitHub for a newer version. A newer version or a failed check blocks sync and turns off automatic sync; update and restart, or manually re-enable automatic sync (later syncs do not check again).',
         updateCurrent: 'Current version',
         updateLatest: 'Latest version',
         updateCheck: 'Check for updates',
@@ -191,6 +192,7 @@ window.__ModuleLoader__.load({
         updateRestartPending: 'An update is downloaded. Restart DSH to finish updating.',
         updateCheckFailed: 'Update check failed: ',
         updateRestartRequired: 'Restart DSH to apply',
+        startupCheckPaused: 'The startup version check did not pass, so automatic sync is off. Update the plugin and restart DSH, or manually re-enable automatic sync.',
         ignoreAction: 'Stop syncing',
         unignoreAction: 'Resume syncing',
         sessionIgnoredBadge: 'Sync stopped',
@@ -563,6 +565,9 @@ window.__ModuleLoader__.load({
             : null,
           state.update?.restartPending
             ? h('div', { role: 'status', style: callout('warn') }, tr('updateRestartPending'))
+            : null,
+          state.pausedByUpdateCheck
+            ? h('div', { role: 'status', style: callout('warn') }, tr('startupCheckPaused'))
             : null,
           state.update?.error
             ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('updateCheckFailed') + state.update.error)

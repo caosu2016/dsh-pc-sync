@@ -599,24 +599,66 @@ test('sessions marked as not synced stay local and can be resumed', async (t) =>
   assert.equal((await a.engine.publicUiState()).sessions.find((session) => session.id === id)?.ignored, false);
 });
 
-test('an available plugin update blocks Git sync before any export', async (t) => {
+test('startup update check pauses auto sync once and manual re-enable allows later auto sync', async (t) => {
   const { a, b } = await setup(t);
   const id = 'session-00000000-0000-4000-8000-000000000009';
-  a.addSession(id, a.defaultDir, [ev(0, 'must not be exported while plugin update is available')]);
+  a.addSession(id, a.defaultDir, [ev(0, 'exported only after the user manually re-enables auto sync')]);
   a.engine.pluginDir = path.join(a.root, 'fake-plugin-dir');
   a.engine.runningVersion = '0.1.0';
+  let checks = 0;
   a.engine.checkPluginUpdate = async () => {
+    checks += 1;
     a.engine.state.update = {
       available: true, restartPending: false, currentVersion: '0.1.0', latestVersion: '9.9.9', checkedAt: new Date().toISOString(),
     };
     return a.engine.state.update;
   };
-  const result = await a.engine.syncNow('auto');
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'plugin-update-available');
-  assert.equal(result.stats.sessionsExported, 0);
+  await a.engine.startupPluginUpdateCheck();
+  assert.equal(checks, 1);
+  assert.equal(a.engine.state.paused, true);
+  assert.equal(a.engine.state.pausedByUpdateCheck, true);
+  // Automatic scheduling checks `paused` and skips. No data was exported.
   await b.engine.syncNow('test');
   assert.equal(b.sessions.has(id), false);
+
+  // A manual toggle clears the update-induced pause. Later auto syncs run
+  // without checking the plugin version again.
+  await a.engine.setPaused(false);
+  assert.equal(a.engine.state.paused, false);
+  assert.equal(a.engine.state.pausedByUpdateCheck, false);
+  const result = await a.engine.syncNow('auto');
+  assert.equal(result.ok, true);
+  assert.equal(result.stats.sessionsExported, 1);
+  assert.equal(checks, 1);
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), true);
+});
+
+test('a failed startup update check pauses auto sync until a later startup check passes', async (t) => {
+  const { a } = await setup(t);
+  a.engine.pluginDir = path.join(a.root, 'fake-plugin-dir');
+  a.engine.runningVersion = '0.1.0';
+  a.engine.checkPluginUpdate = async () => {
+    a.engine.state.update = {
+      available: false, restartPending: false, currentVersion: '0.1.0', latestVersion: '0.2.1', checkedAt: new Date().toISOString(), error: 'offline',
+    };
+    return a.engine.state.update;
+  };
+  await a.engine.startupPluginUpdateCheck();
+  assert.equal(a.engine.state.paused, true);
+  assert.equal(a.engine.state.pausedByUpdateCheck, true);
+  assert.equal(a.engine.state.update.error, 'offline');
+
+  a.engine.runningVersion = '0.2.1';
+  a.engine.checkPluginUpdate = async () => {
+    a.engine.state.update = {
+      available: false, restartPending: false, currentVersion: '0.2.1', latestVersion: '0.2.1', checkedAt: new Date().toISOString(), error: null,
+    };
+    return a.engine.state.update;
+  };
+  await a.engine.startupPluginUpdateCheck();
+  assert.equal(a.engine.state.paused, false);
+  assert.equal(a.engine.state.pausedByUpdateCheck, false);
 });
 
 test('manual full backup can restore corrupted local data and turns off automatic sync', async (t) => {
