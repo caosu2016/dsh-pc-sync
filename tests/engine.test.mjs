@@ -41,6 +41,7 @@ function makeWorld(root, label) {
     trash: new Map(),
     attachments: new Map(),
     live: new Set(),
+    runningSessions: new Set(),
     running: false,
     idCounter: 0,
     adapter: null,
@@ -54,6 +55,7 @@ function makeWorld(root, label) {
     },
     isAnySessionRunning: () => world.running,
     isSessionLive: (id) => world.live.has(id),
+    isSessionRunning: (id) => world.runningSessions.has(id),
     newSessionId: () => `session-branch-${label}-${++world.idCounter}`,
     async importSession({ id, header, events, workspacePath, branchFrom }) {
       const cwd = workspacePath || header.cwd;
@@ -77,7 +79,7 @@ function makeWorld(root, label) {
       }));
     },
     async trashLocalSession(sessionId, payloadDir) {
-      if (world.live.has(sessionId)) throw new Error('session is live');
+      if (world.runningSessions.has(sessionId)) throw new Error('session is running');
       const snap = world.sessions.get(sessionId);
       if (!snap) throw new Error(`missing session ${sessionId}`);
       world.sessions.delete(sessionId);
@@ -554,6 +556,27 @@ test('session deletion propagates through tombstones and can be restored', async
   await b.engine.purgeTrashSession(id);
   assert.equal(b.engine.listTrashEntries().some((entry) => entry.sessionId === id), false);
   assert.equal(b.engine.state.tombstones[id].state, 'deleted');
+});
+
+test('a loaded but idle session can be trashed while a running one cannot', async (t) => {
+  const { a } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000008';
+  a.addSession(id, a.defaultDir, [ev(0, 'loaded but idle')]);
+  // DSH can keep a Session object in its Host store after the user switches
+  // to another conversation. That is not an active agent turn.
+  a.live.add(id);
+  await a.engine.trashLocalSession(id);
+  assert.equal(a.sessions.has(id), false);
+  assert.equal(a.engine.state.tombstones[id].state, 'deleted');
+
+  await a.engine.restoreTrashSession(id);
+  a.live.add(id);
+  a.runningSessions.add(id);
+  await assert.rejects(
+    () => a.engine.trashLocalSession(id),
+    /会话正在运行中/,
+  );
+  assert.equal(a.sessions.has(id), true);
 });
 
 test('a bare end-seed on a branch copy does not create a second duplicate', async (t) => {
