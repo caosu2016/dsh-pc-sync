@@ -735,6 +735,7 @@ test('Git for Windows astextplain textconv cannot block committing an Office fil
   const relative = '工作台/资料/2027年发展规划草案.docx';
   const bytes = Buffer.concat([Buffer.from('PK\x03\x04', 'binary'), Buffer.from('office-document-payload')]);
   a.file(relative, bytes);
+  a.file('工作台/资料/~$2027年发展规划草案.docx', 'word lock');
   const first = await a.engine.syncNow('test');
   assert.equal(first.ok, true);
   assert.equal(first.stats.workspaceCommits, 1, JSON.stringify(first.warnings));
@@ -742,4 +743,5 @@ test('Git for Windows astextplain textconv cannot block committing an Office fil
   const second = await b.engine.syncNow('test');
   assert.equal(second.ok, true);
   assert.deepEqual(fs.readFileSync(path.join(b.defaultDir, ...relative.split('/'))), bytes);
+  assert.equal(fs.existsSync(path.join(b.defaultDir, '工作台', '资料', '~$2027年发展规划草案.docx')), false);
 });
