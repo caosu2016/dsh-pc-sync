@@ -216,11 +216,16 @@ export async function apply(ctx, rawConfig = {}) {
     const initial = setTimeout(triggerAuto, 4000);
     const scheduleNext = () => {
       if (intervalTimer) clearTimeout(intervalTimer);
+      intervalTimer = null;
+      const intervalMs = engine.autoSyncIntervalMs();
+      // 0 disables only the periodic timer; startup, end-of-turn and manual
+      // sync still use their existing paths.
+      if (intervalMs <= 0) return;
       intervalTimer = setTimeout(() => {
         intervalTimer = null;
         triggerAuto();
         scheduleNext();
-      }, engine.autoSyncIntervalMs());
+      }, intervalMs);
     };
     rescheduleAuto = scheduleNext;
     scheduleNext();

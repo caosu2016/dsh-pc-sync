@@ -18,11 +18,11 @@ window.__ModuleLoader__.load({
         machineLabel: '这台 PC 的名称',
         machinePlaceholder: '例如：办公室电脑',
         syncIntervalLabel: '自动同步间隔（分钟）',
-        syncIntervalHelp: '定时自动同步的运行间隔，默认 30 分钟，可设置 1–1440 分钟。启动后和每轮对话结束后的自动同步仍会按既有规则触发。',
+        syncIntervalHelp: '定时自动同步的运行间隔，默认 30 分钟，可设置 0–1440 分钟。设置为 0 时不执行定时同步；启动后、每轮对话结束后以及手动的同步仍会照常运行。',
         syncIntervalSave: '保存间隔',
         syncIntervalSaving: '保存中…',
         syncIntervalSaved: '已保存，后续定时同步将按新间隔运行。',
-        syncIntervalInvalid: '请输入 1–1440 的整数分钟。',
+        syncIntervalInvalid: '请输入 0–1440 的整数分钟。',
         gitLabel: 'Git 可执行文件路径（可选）',
         gitPlaceholder: '留空则自动查找',
         gitMissing: '未找到 Git。请安装 Git for Windows，或填写 Git 可执行文件路径。',
@@ -133,11 +133,11 @@ window.__ModuleLoader__.load({
         machineLabel: 'Name for this PC',
         machinePlaceholder: 'For example: Office PC',
         syncIntervalLabel: 'Automatic sync interval (minutes)',
-        syncIntervalHelp: 'Interval for scheduled automatic syncs. Default 30 minutes; valid range is 1–1440 minutes. Startup and end-of-turn automatic syncs still follow their existing rules.',
+        syncIntervalHelp: 'Interval for scheduled automatic syncs. Default 30 minutes; valid range is 0–1440 minutes. 0 disables periodic syncs only; startup, end-of-turn, and manual syncs still run.',
         syncIntervalSave: 'Save interval',
         syncIntervalSaving: 'Saving…',
         syncIntervalSaved: 'Saved. Future scheduled syncs will use the new interval.',
-        syncIntervalInvalid: 'Enter a whole number of minutes from 1 to 1440.',
+        syncIntervalInvalid: 'Enter a whole number of minutes from 0 to 1440.',
         gitLabel: 'Git executable (optional)',
         gitPlaceholder: 'Leave blank to detect automatically',
         gitMissing: 'Git was not found. Install Git for Windows, or enter the Git executable path.',
@@ -420,7 +420,7 @@ window.__ModuleLoader__.load({
       async function handleSaveInterval() {
         if (pending) return;
         const minutes = Number(intervalMinutes);
-        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+        if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
           setActionError(tr('syncIntervalInvalid'));
           return;
         }
@@ -591,12 +591,12 @@ window.__ModuleLoader__.load({
           h('label', { htmlFor: 'pc-sync-interval', style: { fontSize: '13px', fontWeight: 500 } }, tr('syncIntervalLabel')),
           h('div', { style: row },
             h('input', {
-              id: 'pc-sync-interval', className: 'pc-sync-input', type: 'number', min: 1, max: 1440, step: 1, inputMode: 'numeric',
+              id: 'pc-sync-interval', className: 'pc-sync-input', type: 'number', min: 0, max: 1440, step: 1, inputMode: 'numeric',
               value: intervalMinutes, disabled: pending !== '',
               onChange: (event) => { setIntervalMinutes(event.target.value); setIntervalNotice(''); },
               style: { width: '130px' },
             }),
-            h('span', { style: muted }, '1–1440'),
+            h('span', { style: muted }, '0–1440'),
             h('button', {
               type: 'button', className: 'pc-sync-btn',
               onClick: handleSaveInterval, disabled: pending !== '' || !intervalMinutes.trim(),

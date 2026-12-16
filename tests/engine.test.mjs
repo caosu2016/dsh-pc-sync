@@ -698,7 +698,7 @@ test('manual full backup can restore corrupted local data and turns off automati
   assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).paused, true);
 });
 
-test('sync interval defaults to 30 minutes and accepts only whole minutes in range', async (t) => {
+test('sync interval defaults to 30 minutes; zero disables periodic sync only', async (t) => {
   const { a } = await setup(t);
   assert.equal(a.engine.publicState().syncIntervalMinutes, 30);
   assert.equal(a.engine.publicState().autoIntervalSec, 30 * 60);
@@ -707,8 +707,14 @@ test('sync interval defaults to 30 minutes and accepts only whole minutes in ran
   assert.equal(state.syncIntervalMinutes, 45);
   assert.equal(a.engine.autoSyncIntervalMs(), 45 * 60 * 1000);
   assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).syncIntervalMinutes, 45);
-  for (const invalid of [0, 1.5, 1441, 'abc', null]) {
-    assert.throws(() => a.engine.setSyncIntervalMinutes(invalid), /1–1440/);
+  const zero = a.engine.setSyncIntervalMinutes(0);
+  assert.equal(zero.syncIntervalMinutes, 0);
+  assert.equal(zero.autoIntervalSec, 0);
+  assert.equal(a.engine.autoSyncIntervalMs(), 0);
+  assert.equal(JSON.parse(fs.readFileSync(a.engine.stateFile, 'utf8')).syncIntervalMinutes, 0);
+  for (const invalid of [-1, 1.5, 1441, '5', 'abc', null]) {
+    assert.throws(() => a.engine.setSyncIntervalMinutes(invalid), /0–1440/);
   }
-  assert.equal(a.engine.state.syncIntervalMinutes, 45);
+  assert.equal(a.engine.state.syncIntervalMinutes, 0);
+  assert.equal(a.engine.setSyncIntervalMinutes(1440).syncIntervalMinutes, 1440);
 });
