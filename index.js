@@ -55,6 +55,17 @@ function readJsonBody(request) {
 }
 
 function createHttpHandler(engine, logger) {
+  const syncAfterSessionChange = async () => {
+    if (!engine.state.remoteUrl || engine.state.paused) return '';
+    try {
+      await engine.syncNow('manual');
+      return '';
+    } catch (error) {
+      logger(`sync after session change failed: ${errorMessage(error)}`);
+      return errorMessage(error);
+    }
+  };
+
   return async function handlePcSyncRequest(request, response) {
     const url = new URL(request.url || '/', 'http://localhost');
     if (!url.pathname.startsWith(API_PREFIX)) {
@@ -65,7 +76,7 @@ function createHttpHandler(engine, logger) {
     const method = String(request.method || 'GET').toUpperCase();
     try {
       if (method === 'GET' && (endpoint === '/state' || endpoint === '/')) {
-        sendJson(response, { ok: true, state: engine.publicState() });
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
       if (method === 'POST' && endpoint === '/config') {
@@ -75,33 +86,69 @@ function createHttpHandler(engine, logger) {
           machineName: body.machineName,
           ...(Object.prototype.hasOwnProperty.call(body, 'gitPath') ? { gitPath: body.gitPath } : {}),
         });
-        sendJson(response, { ok: true, state });
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
       if (method === 'POST' && endpoint === '/sync') {
         try {
           const outcome = await engine.syncNow('manual');
-          sendJson(response, { ok: true, outcome, state: engine.publicState() });
+          sendJson(response, { ok: true, outcome, state: await engine.publicUiState() });
         } catch (error) {
-          sendJson(response, { ok: false, error: errorMessage(error), state: engine.publicState() });
+          sendJson(response, { ok: false, error: errorMessage(error), state: await engine.publicUiState() });
         }
         return;
       }
       if (method === 'POST' && endpoint === '/pause') {
         const body = await readJsonBody(request);
-        const state = await engine.setPaused(Boolean(body.paused));
-        sendJson(response, { ok: true, state });
+        await engine.setPaused(Boolean(body.paused));
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
       if (method === 'POST' && endpoint === '/ack-conflicts') {
-        const state = await engine.acknowledgeConflicts();
-        sendJson(response, { ok: true, state });
+        await engine.acknowledgeConflicts();
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/trash-session') {
+        const body = await readJsonBody(request);
+        const sessionId = String(body.sessionId || '').trim();
+        if (!sessionId) throw new Error('缺少会话 ID');
+        if (engine.activeSync) await engine.activeSync.catch(() => {});
+        await engine.trashLocalSession(sessionId);
+        const syncError = await syncAfterSessionChange();
+        sendJson(response, {
+          ok: true,
+          state: await engine.publicUiState(),
+          ...(syncError ? { syncError } : {}),
+        });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/restore-trash') {
+        const body = await readJsonBody(request);
+        const sessionId = String(body.sessionId || '').trim();
+        if (!sessionId) throw new Error('缺少会话 ID');
+        if (engine.activeSync) await engine.activeSync.catch(() => {});
+        await engine.restoreTrashSession(sessionId);
+        const syncError = await syncAfterSessionChange();
+        sendJson(response, {
+          ok: true,
+          state: await engine.publicUiState(),
+          ...(syncError ? { syncError } : {}),
+        });
+        return;
+      }
+      if (method === 'POST' && endpoint === '/purge-trash') {
+        const body = await readJsonBody(request);
+        const sessionId = String(body.sessionId || '').trim();
+        if (!sessionId) throw new Error('缺少会话 ID');
+        await engine.purgeTrashSession(sessionId);
+        sendJson(response, { ok: true, state: await engine.publicUiState() });
         return;
       }
       sendJson(response, { ok: false, error: 'Not found' }, 404);
     } catch (error) {
       logger(`sync request failed: ${errorMessage(error)}`);
-      sendJson(response, { ok: false, error: errorMessage(error), state: engine.publicState() }, 400);
+      sendJson(response, { ok: false, error: errorMessage(error), state: await engine.publicUiState().catch(() => engine.publicState()) }, 400);
     }
   };
 }

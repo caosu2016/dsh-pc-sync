@@ -38,6 +38,7 @@ function makeWorld(root, label) {
     defaultDir: path.join(root, 'default-workspace'),
     workspaces: [],
     sessions: new Map(),
+    trash: new Map(),
     attachments: new Map(),
     live: new Set(),
     running: false,
@@ -66,6 +67,38 @@ function makeWorld(root, label) {
       const snap = world.sessions.get(id);
       if (!snap) throw new Error(`missing session ${id}`);
       snap.events.push(...cloneJson(events));
+    },
+    async listLocalSessionHeaders() {
+      return [...world.sessions.values()].map((snap) => ({
+        id: snap.header.id,
+        createdAt: snap.header.createdAt,
+        cwd: snap.header.cwd || '',
+        title: '',
+      }));
+    },
+    async trashLocalSession(sessionId, payloadDir) {
+      if (world.live.has(sessionId)) throw new Error('session is live');
+      const snap = world.sessions.get(sessionId);
+      if (!snap) throw new Error(`missing session ${sessionId}`);
+      world.sessions.delete(sessionId);
+      world.trash.set(sessionId, { snapshot: cloneJson(snap), payloadDir });
+      return {
+        sessionId,
+        title: '',
+        createdAt: snap.header.createdAt,
+        cwd: snap.header.cwd || '',
+        sourceDir: path.join(world.root, 'sessions', sessionId),
+        workspaceIds: ['ws-default'],
+        cachePath: '',
+        deletedAt: new Date().toISOString(),
+      };
+    },
+    async restoreLocalSession(meta) {
+      const entry = world.trash.get(meta.sessionId);
+      if (!entry) throw new Error('trash entry missing');
+      world.sessions.set(meta.sessionId, cloneJson(entry.snapshot));
+      world.trash.delete(meta.sessionId);
+      return { sessionId: meta.sessionId };
     },
     async listWorkspaces() {
       return world.workspaces.map((ws) => ({ ...ws }));
@@ -483,4 +516,43 @@ test('an active conversation allows a backup-only sync and the next idle sync is
   assert.equal(resultB.ok, true);
   assert.equal(b.sessions.size, 1);
   assert.equal(fs.readFileSync(path.join(b.defaultDir, 'backup.txt'), 'utf8'), 'backed up\n');
+});
+
+test('session deletion propagates through tombstones and can be restored', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000006';
+  a.addSession(id, a.defaultDir, [ev(0, 'delete me'), ev(1, 'second')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), true);
+
+  await a.engine.trashLocalSession(id);
+  assert.equal(a.sessions.has(id), false);
+  assert.equal(a.engine.state.tombstones[id].state, 'deleted');
+  assert.equal(a.engine.listTrashEntries().some((entry) => entry.sessionId === id), true);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), false);
+  assert.equal(b.engine.state.tombstones[id].state, 'deleted');
+  assert.equal(b.engine.listTrashEntries().some((entry) => entry.sessionId === id), true);
+  const ui = await b.engine.publicUiState();
+  assert.equal(ui.sessions.some((session) => session.id === id), false);
+  assert.equal(ui.trash.some((entry) => entry.sessionId === id), true);
+
+  await b.engine.restoreTrashSession(id);
+  assert.equal(b.sessions.has(id), true);
+  assert.equal(b.engine.state.tombstones[id].state, 'restored');
+  assert.equal(b.engine.listTrashEntries().some((entry) => entry.sessionId === id), false);
+  await b.engine.syncNow('test');
+  await a.engine.syncNow('test');
+  assert.equal(a.sessions.has(id), true);
+  assert.equal(a.engine.state.tombstones[id].state, 'restored');
+
+  await a.engine.trashLocalSession(id);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  assert.equal(b.sessions.has(id), false);
+  await b.engine.purgeTrashSession(id);
+  assert.equal(b.engine.listTrashEntries().some((entry) => entry.sessionId === id), false);
+  assert.equal(b.engine.state.tombstones[id].state, 'deleted');
 });

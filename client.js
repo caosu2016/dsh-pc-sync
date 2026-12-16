@@ -54,6 +54,22 @@ window.__ModuleLoader__.load({
         workspacesTitle: '同步的工作区',
         workspaceCreatedBadge: '已在本机创建',
         noWorkspaces: '还没有可同步的工作区。',
+        sessionsTitle: '本地会话',
+        sessionsHelp: '删除会把会话移到本插件的回收站，从 DSH 会话列表和同步仓库移除，并同步到其他 PC。正在使用的会话不能删除。',
+        noSessions: '没有可管理的本地会话。',
+        trashTitle: '回收站',
+        trashHelp: '回收站里的会话不会出现在 DSH 主界面。恢复会回到原工作区；永久删除后无法恢复。',
+        noTrash: '回收站为空。',
+        deleteSession: '移入回收站',
+        restoreSession: '恢复',
+        purgeSession: '永久删除',
+        confirmDelete: '确定把这条会话移入回收站吗？',
+        confirmPurge: '永久删除后无法恢复，确定继续吗？',
+        deletedAt: '删除时间',
+        sessionUntitled: '未命名会话',
+        sessionsErrorPrefix: '无法读取本地会话列表：',
+        trashErrorPrefix: '无法读取回收站：',
+        syncAfterChangeFailed: '本地操作已完成，但同步失败：',
         footerNote: '自动同步会在每轮对话结束后、启动后和定时轮询时运行。有会话正在运行时不会应用文件变化；仍打开的会话收到远端更新后，需要重启 DSH 才会写入本机副本。',
         loading: '正在读取同步状态…',
         fetchErrorPrefix: '读取同步状态失败：',
@@ -115,6 +131,22 @@ window.__ModuleLoader__.load({
         workspacesTitle: 'Synced workspaces',
         workspaceCreatedBadge: 'Created on this PC',
         noWorkspaces: 'No workspaces to sync yet.',
+        sessionsTitle: 'Local sessions',
+        sessionsHelp: 'Moving a session to this plugin’s recycle bin removes it from DSH and the sync repository and propagates the deletion to other PCs. Sessions currently in use cannot be deleted.',
+        noSessions: 'No local sessions to manage.',
+        trashTitle: 'Recycle bin',
+        trashHelp: 'Recycled sessions are hidden from the DSH interface. Restore returns a session to its original workspace; permanent deletion cannot be undone.',
+        noTrash: 'The recycle bin is empty.',
+        deleteSession: 'Move to recycle bin',
+        restoreSession: 'Restore',
+        purgeSession: 'Delete permanently',
+        confirmDelete: 'Move this session to the recycle bin?',
+        confirmPurge: 'Permanent deletion cannot be undone. Continue?',
+        deletedAt: 'Deleted',
+        sessionUntitled: 'Untitled session',
+        sessionsErrorPrefix: 'Could not read local sessions: ',
+        trashErrorPrefix: 'Could not read recycle bin: ',
+        syncAfterChangeFailed: 'The local change succeeded, but sync failed: ',
         footerNote: 'Automatic sync runs after each turn, shortly after startup, and periodically. File changes are not applied while a conversation is running. Updates to a session that is still open in DSH are written after DSH restarts.',
         loading: 'Reading sync status…',
         fetchErrorPrefix: 'Could not read sync status: ',
@@ -317,6 +349,24 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function runSessionAction(endpoint, sessionId, confirmKey) {
+        if (pending || !state || state.busy) return;
+        if (confirmKey && !window.confirm(tr(confirmKey))) return;
+        setPending('session');
+        setActionError('');
+        try {
+          const result = await request(endpoint, { method: 'POST', body: { sessionId } });
+          setState(result.state);
+          if (result.syncError) setActionError(tr('syncAfterChangeFailed') + result.syncError);
+        } catch (error) {
+          if (error.data?.state) setState(error.data.state);
+          setActionError(error.message || tr('errorUnknown'));
+        } finally {
+          setPending('');
+          void refreshNow();
+        }
+      }
+
       function startEditing() {
         if (!state || state.busy) return;
         setRemote(state.remoteUrl || '');
@@ -486,6 +536,71 @@ window.__ModuleLoader__.load({
                 )),
               )
             : h('p', { style: muted }, tr('noWorkspaces')),
+        ),
+        h('section', { style: { display: 'grid', gap: '8px', minWidth: 0 } },
+          h('div', { style: row },
+            h('h3', null, tr('sessionsTitle')),
+            h('span', { style: pill }, String(state.sessions?.length || 0)),
+          ),
+          h('p', { style: muted }, tr('sessionsHelp')),
+          state.sessionsError
+            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('sessionsErrorPrefix') + state.sessionsError)
+            : null,
+          state.sessions && state.sessions.length > 0
+            ? h('div', { style: { display: 'grid', gap: '8px' } },
+                ...state.sessions.map((session) => h('div', {
+                  key: session.id,
+                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 },
+                },
+                  h('div', { style: { display: 'grid', gap: '2px', minWidth: 0 } },
+                    h('span', { style: { fontWeight: 500, ...breakWord } }, session.title || tr('sessionUntitled')),
+                    h('code', { style: { ...muted, ...breakWord } }, session.id),
+                  ),
+                  h('button', {
+                    type: 'button', className: 'pc-sync-btn', disabled: Boolean(state.busy) || pending !== '',
+                    onClick: () => { void runSessionAction('/trash-session', session.id, 'confirmDelete'); },
+                  }, tr('deleteSession')),
+                )),
+              )
+            : h('p', { style: muted }, tr('noSessions')),
+        ),
+        h('section', { style: { display: 'grid', gap: '8px', minWidth: 0 } },
+          h('div', { style: row },
+            h('h3', null, tr('trashTitle')),
+            h('span', { style: pill }, String(state.trash?.length || 0)),
+          ),
+          h('p', { style: muted }, tr('trashHelp')),
+          state.trashError
+            ? h('div', { role: 'status', style: { ...muted, color: 'var(--dsw-alias-state-warn-primary)' } }, tr('trashErrorPrefix') + state.trashError)
+            : null,
+          state.trash && state.trash.length > 0
+            ? h('div', { style: { display: 'grid', gap: '8px' } },
+                ...state.trash.map((session) => h('div', {
+                  key: session.sessionId,
+                  style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 },
+                },
+                  h('div', { style: { display: 'grid', gap: '2px', minWidth: 0 } },
+                    h('span', { style: { fontWeight: 500, ...breakWord } }, session.title || tr('sessionUntitled')),
+                    h('code', { style: { ...muted, ...breakWord } }, session.sessionId),
+                    h('span', { style: muted },
+                      tr('deletedAt') + ' ' + (() => {
+                        try { return new Date(session.deletedAt).toLocaleString(); } catch { return session.deletedAt; }
+                      })(),
+                    ),
+                  ),
+                  h('div', { style: row },
+                    h('button', {
+                      type: 'button', className: 'pc-sync-btn', disabled: Boolean(state.busy) || pending !== '',
+                      onClick: () => { void runSessionAction('/restore-trash', session.sessionId); },
+                    }, tr('restoreSession')),
+                    h('button', {
+                      type: 'button', className: 'pc-sync-btn', disabled: Boolean(state.busy) || pending !== '',
+                      onClick: () => { void runSessionAction('/purge-trash', session.sessionId, 'confirmPurge'); },
+                    }, tr('purgeSession')),
+                  ),
+                )),
+              )
+            : h('p', { style: muted }, tr('noTrash')),
         ),
         h('p', { style: muted }, tr('footerNote')),
       );
