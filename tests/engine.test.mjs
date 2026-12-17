@@ -274,6 +274,101 @@ test('attachments round-trip and local attachment references stay valid', async 
   assert.equal(b.engine.state.conflicts.length, 0);
 });
 
+test('absolute file paths in imported events are localized to the receiving PC', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000004';
+  const remoteRoot = a.defaultDir;
+  const localRoot = b.defaultDir;
+  const remoteForward = remoteRoot.replaceAll('\\', '/');
+  const localForward = localRoot.replaceAll('\\', '/');
+  const remoteFile = `${remoteRoot}\\工作台\\报告.pptx`;
+  const localFile = `${localRoot}\\工作台\\报告.pptx`;
+  const remoteLink = `[报告](</${remoteForward}/工作台/报告.pptx>)`;
+  const localLink = `[报告](</${localForward}/工作台/报告.pptx>)`;
+  a.addSession(id, a.defaultDir, [
+    ev(0, `请打开 ${remoteFile}`),
+    {
+      type: 'tool/call',
+      seq: 1,
+      time: 1_700_000_000_001,
+      data: { turn: 1, step: 1, callId: 'call-1', name: 'read_file', arguments: JSON.stringify({ file_path: remoteFile }) },
+    },
+    {
+      type: 'tool/result',
+      seq: 2,
+      time: 1_700_000_000_002,
+      data: {
+        turn: 1,
+        step: 1,
+        message: { role: 'tool', content: [{ type: 'text', text: `已生成 ${remoteFile}` }] },
+      },
+    },
+    {
+      type: 'deliverables/presented',
+      seq: 3,
+      time: 1_700_000_000_003,
+      data: { turn: 1, callId: 'call-1', files: [{ path: remoteFile, description: '报告' }] },
+    },
+    ev(4, remoteLink),
+  ]);
+  await a.engine.syncNow('test');
+  const imported = await b.engine.syncNow('test');
+  assert.equal(imported.ok, true);
+  assert.equal(imported.stats.sessionsImported, 1);
+  const copy = b.sessions.get(id);
+  assert.equal(copy.header.cwd, localRoot);
+  assert.equal(copy.events[0].data.content[0].text, `请打开 ${localFile}`);
+  assert.equal(JSON.parse(copy.events[1].data.arguments).file_path, localFile);
+  assert.equal(copy.events[2].data.message.content[0].text, `已生成 ${localFile}`);
+  assert.equal(copy.events[3].data.files[0].path, localFile);
+  assert.equal(copy.events[4].data.content[0].text, localLink);
+  const serialized = JSON.stringify(copy.events);
+  assert.equal(serialized.includes(remoteRoot.replaceAll('\\', '\\\\')), false);
+  assert.equal(serialized.includes(remoteForward), false);
+
+  // The localized snapshot is a regular continuation of the same session:
+  // exchanging it again must not be mistaken for a fork.
+  const repeatB = await b.engine.syncNow('test');
+  assert.equal(repeatB.ok, true);
+  assert.equal(repeatB.stats.sessionsBranched, 0);
+  const repeatA = await a.engine.syncNow('test');
+  assert.equal(repeatA.ok, true);
+  assert.equal(repeatA.stats.sessionsBranched, 0);
+  assert.equal(a.sessions.size, 1);
+  assert.equal(b.sessions.size, 1);
+  // A receives B's localized export; the path maps back to A's own root.
+  assert.equal(b.sessions.get(id).events[3].data.files[0].path, localFile);
+  assert.equal(a.sessions.get(id).events[3].data.files[0].path, remoteFile);
+});
+
+test('a session imported by the old plugin is localized for comparison and export instead of branching', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000005';
+  const remoteFile = `${a.defaultDir}\\out\\report.md`;
+  a.addSession(id, a.defaultDir, [ev(0, `旧插件导入了 ${remoteFile}`)]);
+  await a.engine.syncNow('test');
+
+  // Simulate what 0.2.14 left behind: the local header was already mapped to
+  // B, but the imported event body still contained A's absolute path.
+  const stale = cloneJson(a.sessions.get(id));
+  stale.header.cwd = b.defaultDir;
+  b.sessions.set(id, stale);
+
+  const synced = await b.engine.syncNow('test');
+  assert.equal(synced.ok, true);
+  assert.equal(synced.stats.sessionsBranched, 0);
+  assert.equal(synced.stats.sessionsImported, 0);
+  assert.equal(synced.stats.sessionsUpdated, 0);
+  assert.equal(b.sessions.size, 1);
+  // The fake store still holds the old bytes (the real UI keeps its own live
+  // Session); the export path proves the localized view is what gets shared.
+  assert.equal(stale.events[0].data.content[0].text, `旧插件导入了 ${remoteFile}`);
+  const deviceDir = path.join(b.engine.reposDir, 'sessions', 'devices', b.engine.state.machineId);
+  const manifest = JSON.parse(fs.readFileSync(path.join(deviceDir, 'manifest.json'), 'utf8'));
+  const exported = JSON.parse(fs.readFileSync(path.resolve(deviceDir, manifest.sessions[id].file), 'utf8'));
+  assert.equal(exported.events[0].data.content[0].text, `旧插件导入了 ${b.defaultDir}\\out\\report.md`);
+});
+
 test('parallel edits produce conflict copies and deletions propagate', async (t) => {
   const { a, b } = await setup(t);
   a.file('doc.txt', 'base\n');
