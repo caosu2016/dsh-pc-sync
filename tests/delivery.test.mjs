@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  conversationLineageDigest,
+  hasConversationContent,
   hasUnfinishedTurn,
+  isConversationLineagePrefix,
   isLineagePrefix,
   lineageEventsDigest,
   lineagePrefixRawLength,
@@ -53,4 +56,69 @@ test('unfinished turn detection only waits while a turn is open', () => {
   assert.equal(hasUnfinishedTurn([start, end]), false);
   assert.equal(hasUnfinishedTurn([start, end, { ...start, seq: 2 }]), true);
   assert.equal(hasUnfinishedTurn([]), false);
+});
+
+test('UI-only session changes do not make two copies look like a conversation fork', () => {
+  const message = (seq, text) => ({
+    type: 'user/message',
+    seq,
+    time: 2000 + seq,
+    data: { role: 'user', content: [{ type: 'text', text }] },
+  });
+  const base = [message(0, 'hello'), message(1, 'continued')];
+  const metadataEvents = [
+    { type: 'session/title', seq: 2, time: 3000, data: { title: 'renamed', messageSeqs: [], source: { kind: 'user' } } },
+    { type: 'session/title-llm-request', seq: 2, time: 3000, data: {} },
+    { type: 'model/selection', seq: 2, time: 3000, data: { provider: 'p', model: 'm' } },
+    { type: 'agent-preset/selected', seq: 2, time: 3000, data: { agentPreset: 'standard' } },
+    { type: 'permission/preset', seq: 2, time: 3000, data: { preset: 'workspace-write' } },
+    { type: 'sandbox/mode', seq: 2, time: 3000, data: { mode: 'workspace-write' } },
+    { type: 'approval/policy', seq: 2, time: 3000, data: { policy: 'ask' } },
+    { type: 'session/end-seed', seq: 2, time: 3000, data: {} },
+  ];
+  for (const metadata of metadataEvents) {
+    const withLocalSetting = [...base, metadata];
+    assert.equal(conversationLineageDigest(withLocalSetting), conversationLineageDigest(base), metadata.type);
+    if (metadata.type !== 'session/end-seed') {
+      assert.equal(isLineagePrefix(withLocalSetting, base), false, metadata.type);
+    }
+    assert.equal(isConversationLineagePrefix(withLocalSetting, base), true, metadata.type);
+    const advanced = [...base, message(3, 'more content')];
+    assert.equal(isConversationLineagePrefix(withLocalSetting, advanced), true, metadata.type);
+    assert.equal(isConversationLineagePrefix(advanced, withLocalSetting), false, metadata.type);
+  }
+  const changed = [...base.slice(0, 1), message(1, 'different content')];
+  assert.equal(isConversationLineagePrefix(base, changed), false);
+  assert.equal(isConversationLineagePrefix(changed, base), false);
+
+  // Inserting a title on one PC shifts every later local seq by one. The same
+  // subsequent message is still the same conversation content, not a fork.
+  const direct = [...base, message(2, 'same next message'), delivery(3, 'session-original')];
+  const titleShifted = [
+    ...base,
+    { type: 'session/title', seq: 2, time: 3000, data: { title: 'renamed', messageSeqs: [], source: { kind: 'user' } } },
+    { ...message(3, 'same next message'), time: direct[2].time },
+    delivery(4, 'session-original'),
+  ];
+  assert.equal(conversationLineageDigest(direct), conversationLineageDigest(titleShifted));
+  assert.equal(isConversationLineagePrefix(direct, titleShifted), true);
+  const actualFork = [...titleShifted.slice(0, 3), message(3, 'different next message'), delivery(4, 'session-original')];
+  assert.equal(isConversationLineagePrefix(direct, actualFork), false);
+  assert.equal(isConversationLineagePrefix(actualFork, direct), false);
+});
+
+test('blank session shells are not treated as conversation content', () => {
+  const setup = [
+    { type: 'permission/preset', seq: 0, time: 1, data: { preset: 'workspace-write' } },
+    { type: 'sandbox/mode', seq: 1, time: 2, data: { mode: 'workspace-write' } },
+    { type: 'approval/policy', seq: 2, time: 3, data: { policy: 'ask' } },
+    { type: 'session/title', seq: 3, time: 4, data: { title: 'unnamed', messageSeqs: [], source: { kind: 'user' } } },
+    { type: 'session/end-seed', seq: 4, time: 5, data: {} },
+  ];
+  assert.equal(hasConversationContent(setup), false);
+  assert.equal(hasConversationContent([]), false);
+  assert.equal(hasConversationContent([...setup, {
+    type: 'user/message', seq: 5, time: 6, data: { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+  }]), true);
+  assert.equal(hasConversationContent([{ type: 'assistant/message', seq: 0, time: 1, data: {} }]), true);
 });

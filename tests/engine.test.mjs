@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SyncEngine } from '../lib/sync-engine.js';
 import { runGit } from '../lib/git.js';
-import { cloneJson, sha256Hex } from '../lib/util.js';
+import { cloneJson, hasConversationContent, sha256Hex } from '../lib/util.js';
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url));
 const bundledGit = path.resolve(testsDir, '..', '..', '.tools', 'git', 'cmd', 'git.exe');
@@ -450,6 +450,121 @@ test('unfinished remote snapshots wait instead of becoming branch copies', async
   await a.engine.syncNow('test');
   assert.equal(a.sessions.size, 1);
   assert.equal(b.sessions.size, 1);
+});
+
+test('a title or UI-setting divergence does not create a duplicate session', async (t) => {
+  const { a, b } = await setup(t);
+  const originalId = 'session-00000000-0000-4000-8000-000000000011';
+  a.addSession(originalId, a.defaultDir, [ev(0, 'root'), ev(1, 'shared reply')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+
+  // A continues the conversation. B only changes local presentation settings
+  // (title/model), which DSH records in the same append-only event log.
+  a.appendLocal(originalId, [ev(2, 'continued on A')]);
+  b.appendLocal(originalId, [
+    { type: 'session/title', seq: 2, time: 1_700_000_000_020, data: { title: 'renamed on B', messageSeqs: [], source: { kind: 'user' } } },
+    { type: 'model/selection', seq: 3, time: 1_700_000_000_021, data: { provider: 'p', model: 'm' } },
+  ]);
+  await a.engine.syncNow('test');
+  const bAfter = await b.engine.syncNow('test');
+  assert.equal(bAfter.ok, true);
+  assert.equal(bAfter.stats.sessionsBranched, 0);
+  assert.equal(bAfter.stats.sessionsUpdated, 0);
+  assert.equal(bAfter.stats.sessionsSkipped >= 1, true);
+  assert.equal(b.sessions.size, 1);
+  assert.equal(b.sessions.get(originalId).events.length, 4);
+  assert.ok(bAfter.warnings.some((line) => line.includes('标题或界面设置不同') && line.includes('避免生成重复副本')));
+
+  // The same rule holds in the other direction: the shorter remote copy (with
+  // metadata-only changes) is not appended as a new branch on A either.
+  const aAfter = await a.engine.syncNow('test');
+  assert.equal(aAfter.ok, true);
+  assert.equal(aAfter.stats.sessionsBranched, 0);
+  assert.equal(a.sessions.size, 1);
+  assert.ok(aAfter.warnings.some((line) => line.includes('标题或界面设置不同')));
+});
+
+test('a real conversation fork still creates a branch when local UI metadata differs', async (t) => {
+  const { a, b } = await setup(t);
+  const originalId = 'session-00000000-0000-4000-8000-000000000012';
+  a.addSession(originalId, a.defaultDir, [ev(0, 'root'), ev(1, 'shared reply')]);
+  await a.engine.syncNow('test');
+  await b.engine.syncNow('test');
+  a.appendLocal(originalId, [ev(2, 'real work on A')]);
+  b.appendLocal(originalId, [
+    { type: 'session/title', seq: 2, time: 1_700_000_000_030, data: { title: 'forked later', messageSeqs: [], source: { kind: 'user' } } },
+    ev(3, 'real work on B'),
+  ]);
+  await a.engine.syncNow('test');
+  const bAfter = await b.engine.syncNow('test');
+  assert.equal(bAfter.ok, true);
+  assert.equal(bAfter.stats.sessionsBranched, 1);
+  assert.equal(b.sessions.size, 2);
+  const copy = [...b.sessions.entries()].find(([id]) => id !== originalId);
+  assert.ok(copy);
+  assert.equal(copy[1].events[2].data.content[0].text, 'real work on A');
+});
+
+test('blank setup-only session shells never sync and legacy manifest entries are pruned', async (t) => {
+  const { a, b } = await setup(t);
+  const blankId = 'session-00000000-0000-4000-8000-000000000013';
+  const blankEvents = [
+    { type: 'permission/preset', seq: 0, time: 1_700_000_000_100, data: { preset: 'workspace-write' } },
+    { type: 'sandbox/mode', seq: 1, time: 1_700_000_000_101, data: { mode: 'workspace-write' } },
+    { type: 'approval/policy', seq: 2, time: 1_700_000_000_102, data: { policy: 'ask' } },
+    { type: 'session/end-seed', seq: 3, time: 1_700_000_000_103, data: {} },
+  ];
+  a.addSession(blankId, a.defaultDir, blankEvents);
+  const firstA = await a.engine.syncNow('test');
+  assert.equal(firstA.ok, true);
+  assert.equal(firstA.stats.sessionsExported, 0);
+  assert.equal(hasConversationContent(blankEvents), false);
+
+  const manifestPath = path.join(a.engine.reposDir, 'sessions', 'devices', a.engine.state.machineId, 'manifest.json');
+  let manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.sessions[blankId], undefined);
+  const firstB = await b.engine.syncNow('test');
+  assert.equal(firstB.ok, true);
+  assert.equal(firstB.stats.sessionsImported, 0);
+  assert.equal(b.sessions.has(blankId), false);
+
+  // Old versions could leave a blank shell in their manifest. New versions
+  // must prune that entry and its snapshot instead of preserving it forever
+  // as if it were an unreadable real session.
+  const oldId = 'session-00000000-0000-4000-8000-000000000014';
+  a.addSession(oldId, a.defaultDir, [ev(0, 'temporarily real')]);
+  await a.engine.syncNow('test');
+  manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.ok(manifest.sessions[oldId]);
+  a.sessions.get(oldId).events = cloneJson(blankEvents);
+  const cleanup = await a.engine.syncNow('test');
+  assert.equal(cleanup.ok, true);
+  manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.sessions[oldId], undefined);
+  const hasOldSnapshot = fs.readdirSync(path.join(a.engine.reposDir, 'sessions', 'devices', a.engine.state.machineId, 'sessions'))
+    .some((file) => JSON.parse(fs.readFileSync(path.join(a.engine.reposDir, 'sessions', 'devices', a.engine.state.machineId, 'sessions', file), 'utf8')).sessionId === oldId);
+  assert.equal(hasOldSnapshot, false);
+
+  // Also guard the import path against a legacy manifest that still points at
+  // a setup-only snapshot on the remote. The presence of only setup events
+  // must be enough to skip it without touching branches, waiting counters or
+  // attachments.
+  const legacyId = 'session-00000000-0000-4000-8000-000000000015';
+  const stats = { sessionsImported: 0, sessionsUpdated: 0, sessionsBranched: 0, sessionsSkipped: 0, sessionsWaiting: 0, attachmentsImported: 0 };
+  const warnings = [];
+  const snapshot = {
+    header: { version: 4, id: legacyId, createdAt: 1_700_000_000_000, cwd: b.defaultDir, isSeeded: false },
+    inheritedEventCount: 0,
+    events: cloneJson(blankEvents),
+  };
+  await b.engine._importRemoteSessions('unused', {
+    sessions: [{ snapshot, eventDigest: 'legacy', workspaceKey: null }],
+    attachments: new Map(),
+  }, b.workspaces, warnings, stats, { initial: [], snapshots: [] });
+  assert.equal(b.sessions.has(legacyId), false);
+  assert.equal(stats.sessionsImported, 0);
+  assert.equal(warnings.length, 0);
 });
 
 test('extra remote workspaces are created locally and excluded or oversized files are not uploaded', async (t) => {
