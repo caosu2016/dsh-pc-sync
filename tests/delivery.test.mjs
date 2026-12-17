@@ -49,6 +49,40 @@ test('a bare end-seed appended by DSH does not change lineage identity', () => {
   assert.equal(isLineagePrefix(content, advanced), true);
 });
 
+test('live-append receipt timestamps do not make the same conversation look forked', () => {
+  const original = [
+    delivery(0, 'session-original'),
+    { type: 'user/message', seq: 1, time: 1001, data: { role: 'user', content: [{ type: 'text', text: 'hello' }] }, surfaceOp: 'append' },
+  ];
+  const liveAppended = original.map((event) => ({ ...event, time: event.time + 500_000 }));
+  assert.equal(lineageEventsDigest(original), lineageEventsDigest(liveAppended));
+  assert.equal(conversationLineageDigest(original), conversationLineageDigest(liveAppended));
+  assert.equal(isLineagePrefix(original, liveAppended), true);
+  assert.equal(isLineagePrefix(liveAppended, original), true);
+  assert.equal(isConversationLineagePrefix(original, liveAppended), true);
+
+  // An actual payload change at the same timestamp offset is still a fork.
+  const changed = [{ ...liveAppended[0] }, { ...liveAppended[1], data: { ...liveAppended[1].data, content: [{ type: 'text', text: 'different' }] } }];
+  assert.notEqual(lineageEventsDigest(original), lineageEventsDigest(changed));
+  assert.equal(isLineagePrefix(original, changed), false);
+});
+
+test('a prefix already ending in a bare end-seed keeps its full raw length', () => {
+  const content = [delivery(0, 'session-original')];
+  const restored = [...content, { type: 'session/end-seed', seq: 1, time: 1001, data: {} }];
+  const remote = [
+    ...restored,
+    { type: 'user/message', seq: 2, time: 1002, data: { role: 'user', content: [{ type: 'text', text: 'next' }] }, surfaceOp: 'append' },
+  ];
+  assert.equal(lineagePrefixRawLength(restored, remote), restored.length);
+  const receiptTimes = restored.map((event) => ({ ...event, time: event.time + 20_000 }));
+  assert.equal(lineagePrefixRawLength(receiptTimes, [...receiptTimes, remote[2]]), restored.length);
+  // If the remote has already advanced past a marker that exists only in
+  // local storage, alignment must fail instead of copying that marker again.
+  const withoutMarker = [content[0], remote[2]];
+  assert.equal(lineagePrefixRawLength(restored, withoutMarker), content.length);
+});
+
 test('unfinished turn detection only waits while a turn is open', () => {
   const start = { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } };
   const end = { type: 'turn/end', seq: 1, time: 1001, data: { turn: 1, reason: { kind: 'completed' } } };

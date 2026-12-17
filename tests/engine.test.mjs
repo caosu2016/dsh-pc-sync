@@ -68,7 +68,16 @@ function makeWorld(root, label) {
     async appendSession(id, events) {
       const snap = world.sessions.get(id);
       if (!snap) throw new Error(`missing session ${id}`);
-      snap.events.push(...cloneJson(events));
+      const appended = cloneJson(events);
+      if (world.live.has(id)) {
+        if (world.runningSessions.has(id)) throw new Error('session is running');
+        // DSH's live Session.append() API stamps the receiving PC's current
+        // time instead of accepting the remote event envelope's timestamp.
+        for (const event of appended) event.time = 1_900_000_000_000 + event.seq;
+        snap.events.push(...appended);
+        return appended;
+      }
+      snap.events.push(...appended);
     },
     async listLocalSessionHeaders() {
       return [...world.sessions.values()].map((snap) => ({
@@ -343,7 +352,7 @@ test('delete-versus-modify conflicts preserve both sides instead of silently dro
   assert.equal(fs.readFileSync(path.join(b.defaultDir, copy.copyPath), 'utf8'), 'edited on A\n');
 });
 
-test('divergent sessions become separate branch copies and live sessions wait', async (t) => {
+test('divergent sessions become separate branch copies', async (t) => {
   const { a, b } = await setup(t);
   const originalId = 'session-00000000-0000-4000-8000-000000000002';
   a.addSession(originalId, a.defaultDir, [ev(0, 'root'), ev(1, 'shared reply')]);
@@ -393,24 +402,77 @@ test('divergent sessions become separate branch copies and live sessions wait', 
   assert.equal(extendedCopy[1].events[4].data.content[0].text, 'A continues the original');
   assert.equal(extendedCopy[1].events[5].data.sessionId, extendedCopy[0]);
 
-  // A normal tail extension on a fresh session is applied when that session is not open on B.
-  const normalId = 'session-00000000-0000-4000-8000-000000000003';
-  a.addSession(normalId, a.defaultDir, [ev(0, 'normal root'), ev(1, 'normal reply')]);
+});
+
+test('an open idle session receives remote updates without a restart, while a running one waits', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000003';
+  // A restored DSH Session ends with its own bare end-seed marker. Both PCs
+  // have it in the shared prefix; the remote tail must continue after it
+  // without copying that marker a second time.
+  a.addSession(id, a.defaultDir, [
+    ev(0, 'normal root'),
+    ev(1, 'normal reply'),
+    { type: 'session/end-seed', seq: 2, time: 1_700_000_000_002, data: {} },
+  ]);
   await a.engine.syncNow('test');
   await b.engine.syncNow('test');
-  a.appendLocal(normalId, [ev(2, 'more from A')]);
+
+  // B has the Session loaded in DSH (for example because its tab is open),
+  // but its Agent is idle. This must not wait for a DSH restart.
+  a.appendLocal(id, [ev(3, 'more from A')]);
   await a.engine.syncNow('test');
-  b.live.add(normalId);
-  const waiting = await b.engine.syncNow('test');
-  assert.equal(waiting.ok, true);
-  assert.equal(waiting.stats.sessionsWaiting, 1);
-  assert.equal(b.sessions.get(normalId).events.length, 2);
-  b.live.delete(normalId);
+  b.live.add(id);
   const updated = await b.engine.syncNow('test');
   assert.equal(updated.ok, true);
   assert.equal(updated.stats.sessionsUpdated, 1);
-  assert.equal(b.sessions.get(normalId).events.length, 3);
-  assert.equal(b.sessions.get(normalId).events[2].data.content[0].text, 'more from A');
+  assert.equal(updated.stats.sessionsWaiting, 0);
+  assert.equal(updated.stats.sessionsBranched, 0);
+  assert.equal(b.sessions.get(id).events.length, 4);
+  assert.equal(b.sessions.get(id).events[3].data.content[0].text, 'more from A');
+  assert.equal(b.sessions.get(id).events[3].time, 1_900_000_000_003);
+  assert.ok(updated.warnings.every((line) => !line.includes('重启 DSH')));
+
+  // The live append stamped a local receipt time. The next sync must still
+  // recognize the same log as the remote lineage instead of creating a copy.
+  const repeatB = await b.engine.syncNow('test');
+  assert.equal(repeatB.ok, true);
+  assert.equal(repeatB.stats.sessionsBranched, 0);
+  const repeatA = await a.engine.syncNow('test');
+  assert.equal(repeatA.ok, true);
+  assert.equal(repeatA.stats.sessionsBranched, 0);
+  assert.equal(a.sessions.size, 1);
+  assert.equal(b.sessions.size, 1);
+
+  // Another remote extension is applied to the same still-loaded Session.
+  a.appendLocal(id, [ev(4, 'one more from A')]);
+  await a.engine.syncNow('test');
+  const extended = await b.engine.syncNow('test');
+  assert.equal(extended.ok, true);
+  assert.equal(extended.stats.sessionsUpdated, 1);
+  assert.equal(extended.stats.sessionsBranched, 0);
+  assert.equal(b.sessions.get(id).events.length, 5);
+  assert.equal(b.sessions.get(id).events[4].data.content[0].text, 'one more from A');
+  assert.equal(b.sessions.size, 1);
+
+  // An active Agent turn must never be interleaved with remote events. It is
+  // retried automatically after turn/end by the plugin's existing trigger.
+  a.appendLocal(id, [ev(5, 'only after the local turn')]);
+  await a.engine.syncNow('test');
+  b.runningSessions.add(id);
+  const waiting = await b.engine.syncNow('test');
+  assert.equal(waiting.ok, true);
+  assert.equal(waiting.stats.sessionsWaiting, 1);
+  assert.equal(waiting.stats.sessionsUpdated, 0);
+  assert.equal(b.sessions.get(id).events.length, 5);
+  assert.ok(waiting.warnings.some((line) => line.includes('正在本机运行当前回合')));
+  b.runningSessions.delete(id);
+  const resumed = await b.engine.syncNow('test');
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.stats.sessionsUpdated, 1);
+  assert.equal(resumed.stats.sessionsWaiting, 0);
+  assert.equal(b.sessions.get(id).events.length, 6);
+  assert.equal(b.sessions.get(id).events[5].data.content[0].text, 'only after the local turn');
 });
 
 test('unfinished remote snapshots wait instead of becoming branch copies', async (t) => {

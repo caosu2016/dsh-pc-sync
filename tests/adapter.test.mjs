@@ -91,3 +91,88 @@ test('imported sessions are announced to the DSH client session list', async () 
   adapter.notifySessionRemovedInDsh('session-announce');
   assert.deepEqual(emitted[1], ['api-session/removed', 'session-announce']);
 });
+
+test('an idle loaded session appends through the live Session API and advances the driver turn cache', async () => {
+  const inputs = [];
+  const emitted = [];
+  let openedDisk = 0;
+  let flushed = null;
+  const summary = { sessionId: 'session-live', updatedAt: 2, running: false, agentAvailable: true, blank: false };
+  const live = {
+    append(batch) {
+      inputs.push(batch);
+      return batch.map(([type, data, opts], index) => ({
+        type,
+        seq: 2 + index,
+        time: 9_000 + index,
+        data,
+        ...(opts?.surfaceOp === undefined ? {} : { surfaceOp: opts.surfaceOp }),
+        ...(opts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: opts.sourceEventSeqs }),
+      }));
+    },
+  };
+  const agent = { status: 'idle', phase: { kind: 'idle', lastTurn: 2 } };
+  const ctx = {
+    get(name) {
+      if (name === 'sessions') return { get: (id) => (id === 'session-live' ? live : undefined), flush: async (session) => { flushed = session; } };
+      if (name === 'agents') return { get: (id) => (id === 'session-live' ? agent : undefined) };
+      if (name === 'sessionController') return { list: async () => ({ items: [summary] }) };
+      if (name === 'sessionData') {
+        return {
+          async open() {
+            openedDisk++;
+            throw new Error('live append must not open a second writer');
+          },
+        };
+      }
+      return undefined;
+    },
+    emit(...args) {
+      emitted.push(args);
+    },
+  };
+  const adapter = createDshAdapter(ctx);
+  const userMessage = { role: 'user', content: [{ type: 'text', text: 'from remote' }] };
+  const replace = { op: 'replace', startSeq: 0, endSeq: 1 };
+  const returned = await adapter.appendSession('session-live', [
+    { type: 'user/message', seq: 2, time: 100, data: userMessage, surfaceOp: 'append', sourceEventSeqs: [0] },
+    { type: 'turn/start', seq: 3, time: 101, data: { turn: 5 } },
+    { type: 'tool/result', seq: 4, time: 102, data: { role: 'tool' }, surfaceOp: replace, sourceEventSeqs: [1] },
+  ]);
+  assert.equal(openedDisk, 0);
+  assert.equal(flushed, live);
+  assert.deepEqual(inputs, [[
+    ['user/message', userMessage, { surfaceOp: 'append', sourceEventSeqs: [0] }],
+    ['turn/start', { turn: 5 }],
+    ['tool/result', { role: 'tool' }, { surfaceOp: replace, sourceEventSeqs: [1] }],
+  ]]);
+  assert.equal(returned.length, 3);
+  assert.equal(returned[0].time, 9_000);
+  assert.equal(agent.phase.lastTurn, 5);
+  assert.deepEqual(emitted, [['api-session/added', summary]]);
+});
+
+test('a running session and an unexpected live driver layout refuse remote appends', async () => {
+  let appended = 0;
+  const live = { append() { appended++; return []; } };
+  const state = { status: 'running', phase: { kind: 'running', lastTurn: 2 } };
+  const ctx = {
+    get(name) {
+      if (name === 'sessions') return { get: () => live, flush: async () => {} };
+      if (name === 'agents') return { get: () => state };
+      return undefined;
+    },
+  };
+  const adapter = createDshAdapter(ctx);
+  await assert.rejects(() => adapter.appendSession('session-live', [ev(1)]), /正在本机运行当前回合/);
+  assert.equal(appended, 0);
+
+  state.status = 'idle';
+  state.phase = { kind: 'maintenance', lastTurn: 2 };
+  await assert.rejects(() => adapter.appendSession('session-live', [ev(1)]), /驱动状态不兼容/);
+  assert.equal(appended, 0);
+
+  state.phase = { kind: 'idle' };
+  await assert.rejects(() => adapter.appendSession('session-live', [ev(1)]), /驱动状态不兼容/);
+  assert.equal(appended, 0);
+});
