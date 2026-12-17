@@ -65,3 +65,29 @@ test('seeded snapshots without a valid marker get a full inherited marker', asyn
   assert.equal(created[0].options.seed[2].seq, 2);
   assert.equal(created[0].options.seed[2].data.inherited, true);
 });
+
+test('imported sessions are announced to the DSH client session list', async () => {
+  const emitted = [];
+  const summary = { sessionId: 'session-announce', updatedAt: 1, running: false, agentAvailable: false, blank: false };
+  const ctx = {
+    get(name) {
+      if (name === 'sessionData') {
+        return {
+          async create() {
+            return { async flush() {}, async close() {} };
+          },
+        };
+      }
+      if (name === 'sessionController') return { list: async () => ({ items: [summary] }) };
+      return undefined;
+    },
+    emit(...args) {
+      emitted.push(args);
+    },
+  };
+  const adapter = createDshAdapter(ctx);
+  await adapter.importSession({ id: 'session-announce', header: { createdAt: 1, isSeeded: false }, events: [ev(0)] });
+  assert.deepEqual(emitted, [['api-session/added', summary]]);
+  adapter.notifySessionRemovedInDsh('session-announce');
+  assert.deepEqual(emitted[1], ['api-session/removed', 'session-announce']);
+});
