@@ -97,3 +97,26 @@ test('path rewriting is idempotent and leaves missing or unrelated values alone'
   assert.equal(rewriteWorkspacePaths(42, mappings), 42);
   assert.equal(rewriteWorkspacePaths(value, []), value);
 });
+
+test('path rewriting preserves one, two, and four levels of JSON backslash escaping', () => {
+  const two = '\\\\';
+  const four = '\\\\\\\\';
+  const oldFour = workspaceUnderHome.replaceAll('\\', four);
+  const newFour = localWorkspace.replaceAll('\\', four);
+  const nestedCode = `const outDir = '${oldFour}${four}tmp_verify'; await fs.mkdir(outDir);`;
+  const rewritten = rewriteWorkspacePaths({
+    plain: `${workspaceUnderHome}\\out.txt`,
+    jsonArguments: JSON.stringify({ path: `${workspaceUnderHome}\\out.txt` }),
+    nestedCode,
+    alreadyLocal: `${localWorkspace}\\out.txt`,
+  }, mappings);
+  assert.equal(rewritten.plain, `${localWorkspace}\\out.txt`);
+  assert.equal(JSON.parse(rewritten.jsonArguments).path, `${localWorkspace}\\out.txt`);
+  assert.equal(rewritten.nestedCode, `const outDir = '${newFour}${four}tmp_verify'; await fs.mkdir(outDir);`);
+  assert.equal(rewritten.nestedCode.includes(oldFour), false);
+  assert.equal(rewritten.alreadyLocal, `${localWorkspace}\\out.txt`);
+  // The four-backslash rewrite must be a fixed point: otherwise the next sync
+  // would compare two different encodings of the same session and branch it.
+  assert.equal(rewriteWorkspacePaths(rewritten.nestedCode, mappings), rewritten.nestedCode);
+  assert.equal(two.length, 2);
+});

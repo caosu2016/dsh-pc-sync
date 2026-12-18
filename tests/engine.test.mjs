@@ -369,6 +369,45 @@ test('a session imported by the old plugin is localized for comparison and expor
   assert.equal(exported.events[0].data.content[0].text, `旧插件导入了 ${b.defaultDir}\\out\\report.md`);
 });
 
+test('an already path-collapsed snapshot from 0.2.15 does not create a branch on the other PC', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000016';
+  // A path inside JSON-encoded tool arguments normally carries four
+  // backslashes at this nesting depth. 0.2.15 path localization changed some
+  // copies to two while the other PC still had four.
+  const nestedCall = (root, depth) => {
+    const separators = '\\'.repeat(depth);
+    const pathInCode = `${root.replaceAll('\\', separators)}${separators}tmp_verify`;
+    return {
+      type: 'tool/call',
+      seq: 1,
+      time: 1_700_000_000_001,
+      data: {
+        turn: 1,
+        step: 1,
+        callId: 'call-path',
+        name: 'pwsh',
+        arguments: JSON.stringify({ code: `const outDir = '${pathInCode}';` }),
+      },
+    };
+  };
+  a.addSession(id, a.defaultDir, [ev(0, '路径测试'), nestedCall(a.defaultDir, 2)]);
+  await a.engine.syncNow('test');
+
+  // Simulate the local snapshot written by an older build after it had already
+  // collapsed four backslashes to two on the other device.
+  b.addSession(id, b.defaultDir, [ev(0, '路径测试'), nestedCall(b.defaultDir, 1)]);
+  const bAfter = await b.engine.syncNow('test');
+  assert.equal(bAfter.ok, true);
+  assert.equal(bAfter.stats.sessionsBranched, 0, JSON.stringify(bAfter.warnings));
+  assert.equal(b.sessions.size, 1);
+
+  const aAfter = await a.engine.syncNow('test');
+  assert.equal(aAfter.ok, true);
+  assert.equal(aAfter.stats.sessionsBranched, 0);
+  assert.equal(a.sessions.size, 1);
+});
+
 test('parallel edits produce conflict copies and deletions propagate', async (t) => {
   const { a, b } = await setup(t);
   a.file('doc.txt', 'base\n');

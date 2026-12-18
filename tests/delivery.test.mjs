@@ -156,3 +156,25 @@ test('blank session shells are not treated as conversation content', () => {
   }]), true);
   assert.equal(hasConversationContent([{ type: 'assistant/message', seq: 0, time: 1, data: {} }]), true);
 });
+
+test('lineage comparisons tolerate equivalent Windows path escaping from different sync generations', () => {
+  const pathAtDepth = (depth) => `C:${'\\'.repeat(depth)}Users${'\\'.repeat(depth)}admin${'\\'.repeat(depth)}out.txt`;
+  const event = (seq, path) => ({
+    type: 'tool/call',
+    seq,
+    time: 1_700_000_000_000 + seq,
+    data: { turn: 1, step: 1, callId: 'call-1', name: 'read_file', arguments: JSON.stringify({ file_path: path }) },
+  });
+  const oldDeep = [event(0, pathAtDepth(4))];
+  const migratedShallow = [event(0, pathAtDepth(2))];
+  const forwardSlash = [event(0, pathAtDepth(2).replaceAll('\\', '/'))];
+  assert.equal(lineageEventsDigest(oldDeep), lineageEventsDigest(migratedShallow));
+  assert.equal(lineageEventsDigest(oldDeep), lineageEventsDigest(forwardSlash));
+  assert.equal(isLineagePrefix(oldDeep, migratedShallow), true);
+  assert.equal(conversationLineageDigest(oldDeep), conversationLineageDigest(migratedShallow));
+  assert.equal(isConversationLineagePrefix(oldDeep, forwardSlash), true);
+  // Only separator encoding differs; a real path change still differs.
+  const moved = [event(0, pathAtDepth(4).replace('out.txt', 'other.txt'))];
+  assert.notEqual(lineageEventsDigest(oldDeep), lineageEventsDigest(moved));
+  assert.equal(isLineagePrefix(oldDeep, moved), false);
+});
