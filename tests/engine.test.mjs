@@ -408,6 +408,55 @@ test('an already path-collapsed snapshot from 0.2.15 does not create a branch on
   assert.equal(a.sessions.size, 1);
 });
 
+test('a remote snapshot whose plugin record lost ignorable after an old live append does not branch', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000017';
+  const pluginRecord = (seq, text, extra = {}) => ({
+    type: 'plugin:translator/request',
+    seq,
+    time: 1_700_000_000_000 + seq,
+    data: { requestSeq: seq, text },
+    ignorable: true,
+    ...extra,
+  });
+  a.addSession(id, a.defaultDir, [ev(0, 'hello'), pluginRecord(1, 'translated')]);
+  await a.engine.syncNow('test');
+
+  // 0.2.16's live batch append dropped this envelope marker and restamped the
+  // timestamp. The conversation itself is still identical.
+  const legacy = cloneJson(a.sessions.get(id));
+  legacy.header.cwd = b.defaultDir;
+  delete legacy.events[1].ignorable;
+  legacy.events[1].time = 1_900_000_000_001;
+  b.sessions.set(id, legacy);
+
+  const bAfter = await b.engine.syncNow('test');
+  assert.equal(bAfter.ok, true);
+  assert.equal(bAfter.stats.sessionsBranched, 0, JSON.stringify(bAfter.warnings));
+  assert.equal(bAfter.stats.sessionsImported, 0);
+  assert.equal(b.sessions.size, 1);
+  assert.equal(b.sessions.get(id).events.length, 2);
+
+  // A later genuine continuation must still append to the same session. The
+  // new tail includes another plugin record, which must survive the append.
+  a.appendLocal(id, [ev(2, 'continued after repair'), pluginRecord(3, 'new translation')]);
+  await a.engine.syncNow('test');
+  const bNext = await b.engine.syncNow('test');
+  assert.equal(bNext.ok, true);
+  assert.equal(bNext.stats.sessionsBranched, 0, JSON.stringify(bNext.warnings));
+  assert.equal(bNext.stats.sessionsUpdated, 1);
+  assert.equal(b.sessions.size, 1);
+  assert.equal(b.sessions.get(id).events.length, 4);
+  assert.equal(b.sessions.get(id).events[1].type, 'plugin:translator/request');
+  assert.equal(b.sessions.get(id).events[3].ignorable, true);
+
+  // The other PC recognizes B's repaired continuation as the same lineage.
+  const aFinal = await a.engine.syncNow('test');
+  assert.equal(aFinal.ok, true);
+  assert.equal(aFinal.stats.sessionsBranched, 0, JSON.stringify(aFinal.warnings));
+  assert.equal(a.sessions.size, 1);
+});
+
 test('parallel edits produce conflict copies and deletions propagate', async (t) => {
   const { a, b } = await setup(t);
   a.file('doc.txt', 'base\n');

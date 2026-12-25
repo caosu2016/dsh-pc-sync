@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDshAdapter } from '../lib/dsh-adapter.js';
+import { appendEventsToLiveSession, createDshAdapter } from '../lib/dsh-adapter.js';
 
 function makeAdapter(created) {
   const ctx = {
@@ -20,6 +20,24 @@ function makeAdapter(created) {
 }
 
 const ev = (seq) => ({ type: 'user/message', seq, time: 1000 + seq, data: { role: 'user' } });
+
+test('legacy plugin records regain their ignorable marker before import', async () => {
+  const created = [];
+  const legacy = {
+    type: 'plugin:translator/request',
+    seq: 0,
+    time: 1000,
+    data: { requestSeq: 0, text: 'hello' },
+  };
+  await makeAdapter(created).importSession({
+    id: 'session-legacy-record',
+    header: { createdAt: 1, isSeeded: false },
+    events: [legacy],
+  });
+  assert.equal(legacy.ignorable, undefined);
+  assert.equal(created[0].options.seed[0].ignorable, true);
+  assert.deepEqual(created[0].options.seed[0].data, legacy.data);
+});
 
 test('unseeded snapshots are imported unseeded', async () => {
   const created = [];
@@ -150,6 +168,94 @@ test('an idle loaded session appends through the live Session API and advances t
   assert.equal(returned[0].time, 9_000);
   assert.equal(agent.phase.lastTurn, 5);
   assert.deepEqual(emitted, [['api-session/added', summary]]);
+});
+
+test('live appends write plugin records through DSH and preserve their order and marker', async () => {
+  let nextSeq = 3;
+  const stored = [];
+  const normalBatches = [];
+  const recordCalls = [];
+  const live = {
+    append(batch) {
+      normalBatches.push(batch);
+      return batch.map(([type, data, opts]) => {
+        const event = {
+          type,
+          seq: nextSeq++,
+          time: 9_000 + stored.length,
+          data,
+          ...(opts?.surfaceOp === undefined ? {} : { surfaceOp: opts.surfaceOp }),
+          ...(opts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: opts.sourceEventSeqs }),
+        };
+        stored.push(event);
+        return event;
+      });
+    },
+    eventAt(seq) {
+      return stored.find((event) => event.seq === seq);
+    },
+  };
+  const agent = { status: 'idle', phase: { kind: 'idle', lastTurn: 2 } };
+  let flushed = null;
+  const ctx = {
+    get(name) {
+      if (name === 'sessions') return { get: () => live, flush: async (session) => { flushed = session; } };
+      if (name === 'agents') return { get: () => agent };
+      return undefined;
+    },
+  };
+  const appendPluginRecord = (_session, type, data) => {
+    recordCalls.push([type, data]);
+    const event = { type, seq: nextSeq++, time: 8_000 + stored.length, data, ignorable: true };
+    stored.push(event);
+    return event.seq;
+  };
+  const adapter = createDshAdapter(ctx, () => {}, {
+    getAppendPluginRecord: async () => appendPluginRecord,
+  });
+  const request = { requestSeq: 0, text: 'before' };
+  const result = { requestSeq: 0, text: 'after' };
+  const message = { role: 'user', content: [{ type: 'text', text: 'next' }] };
+  const returned = await adapter.appendSession('session-plugin', [
+    { type: 'turn/start', seq: 5, time: 100, data: { turn: 6 } },
+    { type: 'plugin:translator/request', seq: 6, time: 101, data: request },
+    { type: 'plugin:translator/result', seq: 7, time: 102, data: result, ignorable: true },
+    { type: 'user/message', seq: 8, time: 103, data: message, surfaceOp: 'append' },
+  ]);
+
+  assert.equal(flushed, live);
+  assert.deepEqual(normalBatches.map((batch) => batch.map(([type]) => type)), [
+    ['turn/start'],
+    ['user/message'],
+  ]);
+  assert.deepEqual(recordCalls, [
+    ['plugin:translator/request', request],
+    ['plugin:translator/result', result],
+  ]);
+  assert.deepEqual(returned.map((event) => event.type), [
+    'turn/start', 'plugin:translator/request', 'plugin:translator/result', 'user/message',
+  ]);
+  assert.equal(returned[1].ignorable, true);
+  assert.equal(returned[2].ignorable, true);
+  assert.equal(returned[3].surfaceOp, 'append');
+  assert.equal(agent.phase.lastTurn, 6);
+});
+
+test('an unsupported ignorable marker refuses the append before writing anything', async () => {
+  let appended = 0;
+  await assert.rejects(
+    () => appendEventsToLiveSession({ append() { appended += 1; return []; } }, [{
+      type: 'user/message',
+      seq: 0,
+      time: 1,
+      data: { role: 'user', content: [] },
+      ignorable: true,
+    }], () => {
+      throw new Error('must not be called');
+    }),
+    /ignorable/,
+  );
+  assert.equal(appended, 0);
 });
 
 test('a running session and an unexpected live driver layout refuse remote appends', async () => {

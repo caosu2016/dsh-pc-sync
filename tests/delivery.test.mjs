@@ -157,6 +157,26 @@ test('blank session shells are not treated as conversation content', () => {
   assert.equal(hasConversationContent([{ type: 'assistant/message', seq: 0, time: 1, data: {} }]), true);
 });
 
+test('a missing ignorable envelope marker on a plugin record does not make a fork', () => {
+  const pluginRecord = {
+    type: 'plugin:translator/request',
+    seq: 0,
+    time: 1_700_000_000_000,
+    data: { requestSeq: 0, text: '同一个问题' },
+    ignorable: true,
+  };
+  const missingMarker = { ...pluginRecord };
+  delete missingMarker.ignorable;
+  assert.equal(lineageEventsDigest([pluginRecord]), lineageEventsDigest([missingMarker]));
+  assert.equal(conversationLineageDigest([pluginRecord]), conversationLineageDigest([missingMarker]));
+  assert.equal(isLineagePrefix([pluginRecord], [missingMarker]), true);
+  assert.equal(isConversationLineagePrefix([pluginRecord], [missingMarker]), true);
+
+  const changed = [{ ...missingMarker, data: { requestSeq: 0, text: '不同的问题' } }];
+  assert.notEqual(lineageEventsDigest([pluginRecord]), lineageEventsDigest(changed));
+  assert.equal(isLineagePrefix([pluginRecord], changed), false);
+});
+
 test('lineage comparisons tolerate equivalent Windows path escaping from different sync generations', () => {
   const pathAtDepth = (depth) => `C:${'\\'.repeat(depth)}Users${'\\'.repeat(depth)}admin${'\\'.repeat(depth)}out.txt`;
   const event = (seq, path) => ({
