@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { appendEventsToLiveSession, createDshAdapter } from '../lib/dsh-adapter.js';
 
@@ -281,4 +283,79 @@ test('a running session and an unexpected live driver layout refuse remote appen
   state.phase = { kind: 'idle' };
   await assert.rejects(() => adapter.appendSession('session-live', [ev(1)]), /驱动状态不兼容/);
   assert.equal(appended, 0);
+});
+
+test('DSH 0.4 workspaces resolve directories through their default environment', async () => {
+  const base = path.join(os.tmpdir(), 'dsh-pc-sync-adapter-env');
+  const defaultDir = path.join(base, 'default-workspace');
+  const legacyDir = path.join(base, 'legacy-workspace');
+  const registry = {
+    list: () => [
+      { id: 'ws-env', title: '生活思考', defaultEnvironmentId: 'env-1' },
+      { id: 'ws-legacy', title: '旧版工作区', path: legacyDir, defaultEnvironmentId: 'env-2' },
+      { id: 'ws-broken', title: '没有目录', defaultEnvironmentId: 'env-missing' },
+    ],
+    environments: {
+      mainDirectory(id) {
+        if (id === 'env-1') return defaultDir;
+        if (id === 'env-2') return legacyDir;
+        return '';
+      },
+    },
+  };
+  const adapter = createDshAdapter({
+    get(name) {
+      return name === 'workspaceRegistry' ? registry : undefined;
+    },
+  });
+  assert.deepEqual(await adapter.listWorkspaces(), [
+    { id: 'ws-env', path: defaultDir, title: '生活思考' },
+    { id: 'ws-legacy', path: legacyDir, title: '旧版工作区' },
+  ]);
+  assert.equal(adapter.getDefaultDirectory(), defaultDir);
+});
+
+test('importSession attaches through the async DSH 0.4 workspace resolver', async () => {
+  const created = [];
+  const attached = [];
+  const workspaceDir = path.join(os.tmpdir(), 'dsh-pc-sync-adapter-import');
+  const workspace = {
+    id: 'ws-env',
+    title: '生活思考',
+    defaultEnvironmentId: 'env-1',
+    async attachSession(id) {
+      attached.push(id);
+    },
+  };
+  const registry = {
+    list: () => [workspace],
+    async resolveByPath(directory) {
+      return directory === workspaceDir ? workspace : undefined;
+    },
+    environments: { mainDirectory: () => workspaceDir },
+  };
+  const ctx = {
+    get(name) {
+      if (name === 'sessionData') {
+        return {
+          async create(id, meta, options) {
+            created.push({ id, meta, options });
+            return { async flush() {}, async close() {} };
+          },
+        };
+      }
+      if (name === 'workspaceRegistry') return registry;
+      return undefined;
+    },
+    emit() {},
+  };
+  const adapter = createDshAdapter(ctx);
+  await adapter.importSession({
+    id: 'session-env-import',
+    header: { createdAt: 1, isSeeded: false },
+    events: [ev(0)],
+    workspacePath: workspaceDir,
+  });
+  assert.equal(created[0].meta.cwd, workspaceDir);
+  assert.deepEqual(attached, ['session-env-import']);
 });

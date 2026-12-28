@@ -94,7 +94,7 @@ API Key、DSH 模型/供应商配置、插件配置、本机绝对路径、工�
 
 ## 环境要求
 
-- 当前版本面向 DeepSeek Harness `0.3.0-rc.2`（`engines.dsh: ^0.3.0-rc.2`）。
+- 当前版本面向 DeepSeek Harness `0.3.0-rc.2` 及之后的兼容版本，包括 `0.4.0-rc.1`（`engines.dsh: ^0.3.0-rc.2 || ^0.4.0-rc.1`）；同时支持旧版 `workspace.path` 与新版 workspace environment。
 - Git for Windows。插件会自动查找 PATH、常见安装目录和插件旁边的 `.tools/git`；也可以在设置页填写 Git 可执行文件路径。
 - 一个你自己的私有 Git 仓库。仓库可以是空的；插件使用独立的 `dsh-sync/*` 分支，不会改动仓库的默认分支。
 

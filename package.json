@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-pc-sync",
-  "version": "0.2.18",
+  "version": "0.2.19",
   "private": true,
   "description": "Cross-PC sync: syncs DeepSeek Harness sessions, attachments, and workspace files across PCs through your own private Git repository.",
   "license": "MIT",
@@ -38,7 +38,7 @@
     "README.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {
