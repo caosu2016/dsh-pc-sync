@@ -169,6 +169,57 @@ function createHttpHandler(engine, logger) {
   };
 }
 
+/**
+ * Serialize automatic sync requests. A turn may end while the previous
+ * automatic backup/sync is still running; dropping that trigger would leave
+ * the promised "complete sync after the turn" undone until some later event.
+ * Remember the request and retry once when the active sync settles.
+ */
+export function createAutoSyncController(engine, logger = () => {}, { retryMs = 250 } = {}) {
+  let retryTimer = null;
+  let retryPending = false;
+
+  const triggerAuto = () => {
+    if (engine.state.paused || !engine.state.remoteUrl) return;
+    if (engine.activeSync) {
+      retryPending = true;
+      if (retryTimer) return;
+      const check = () => {
+        retryTimer = null;
+        if (!retryPending) return;
+        if (engine.state.paused || !engine.state.remoteUrl) {
+          retryPending = false;
+          return;
+        }
+        if (engine.activeSync) {
+          retryTimer = setTimeout(check, retryMs);
+          return;
+        }
+        retryPending = false;
+        triggerAuto();
+      };
+      retryTimer = setTimeout(check, retryMs);
+      return;
+    }
+    retryPending = false;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    void engine.syncNow('auto').catch((error) => logger(`automatic sync failed: ${errorMessage(error)}`));
+  };
+
+  const dispose = () => {
+    retryPending = false;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  return { triggerAuto, dispose };
+}
+
 export async function apply(ctx, rawConfig = {}) {
   const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
   const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
@@ -197,25 +248,23 @@ export async function apply(ctx, rawConfig = {}) {
     'pc-sync: HTTP API',
   );
 
-  const triggerAuto = () => {
-    if (engine.state.paused || !engine.state.remoteUrl || engine.activeSync) return;
-    void engine.syncNow('auto').catch((error) => logger(`automatic sync failed: ${errorMessage(error)}`));
-  };
+  const autoSync = createAutoSyncController(engine, (...args) => logger(...args));
 
   ctx.effect(() => {
     let debounce = null;
-    const initial = setTimeout(triggerAuto, 4000);
+    const initial = setTimeout(autoSync.triggerAuto, 4000);
     const off = ctx.on('session/event', (_session, event) => {
       if (event?.type !== 'turn/end') return;
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(() => {
         debounce = null;
-        triggerAuto();
+        autoSync.triggerAuto();
       }, 1500);
     });
     return () => {
       clearTimeout(initial);
       if (debounce) clearTimeout(debounce);
+      autoSync.dispose();
       if (typeof off === 'function') off();
     };
   }, 'pc-sync: automatic schedule');

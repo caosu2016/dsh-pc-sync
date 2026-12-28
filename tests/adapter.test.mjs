@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -358,4 +359,39 @@ test('importSession attaches through the async DSH 0.4 workspace resolver', asyn
   });
   assert.equal(created[0].meta.cwd, workspaceDir);
   assert.deepEqual(attached, ['session-env-import']);
+});
+
+test('a local session larger than maxSessionLogBytes is skipped before readSession', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pc-sync-oversize-'));
+  const file = path.join(tempDir, 'session.v4.jsonl.zstd');
+  fs.writeFileSync(file, Buffer.alloc(64));
+  let read = false;
+  const ctx = {
+    get(name) {
+      if (name === 'sessionQuery') {
+        return {
+          async listSessions() { return [{ header: { id: 'session-big' } }]; },
+          async readSession() {
+            read = true;
+            throw new Error('must not expand an oversized session');
+          },
+        };
+      }
+      if (name === 'sessionPersistence') {
+        return { async stat() { return { location: { path: file } }; } };
+      }
+      return undefined;
+    },
+  };
+  try {
+    const adapter = createDshAdapter(ctx);
+    const snapshots = await adapter.listSessionSnapshots({ maxSessionLogBytes: 10 });
+    assert.equal(snapshots.length, 0);
+    assert.equal(read, false);
+    const errors = adapter.takeReadErrors();
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /超过同步上限/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

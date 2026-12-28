@@ -117,6 +117,7 @@ test('remote index reads headers only and never opens tombstoned or ignored snap
 test('local snapshot enumeration skips ignored and tombstoned ids before reading', async (t) => {
   const root = tempDir(t);
   let requested = null;
+  let requestedMax = null;
   const snapshots = [{
     header: { version: 4, id: 'session-local', createdAt: 1, cwd: path.join(root, 'workspace') },
     inheritedEventCount: 0,
@@ -125,6 +126,7 @@ test('local snapshot enumeration skips ignored and tombstoned ids before reading
   const engine = engineFor(path.join(root, 'data'), {
     async listSessionSnapshots(options = {}) {
       requested = options.skipSessionIds || null;
+      requestedMax = options.maxSessionLogBytes ?? null;
       return snapshots;
     },
   });
@@ -137,7 +139,73 @@ test('local snapshot enumeration skips ignored and tombstoned ids before reading
   const result = await engine._readLocalSnapshots(warnings, {}, []);
   assert.deepEqual(warnings, []);
   assert.deepEqual(new Set(requested), new Set(['session-ignored', 'session-deleted']));
+  assert.equal(requestedMax, engine.config.maxSessionLogBytes);
   assert.equal(result.length, 1);
   assert.equal(result[0].header.id, 'session-local');
   assert.equal(result[0].eventDigest, eventsDigest(snapshots[0].events));
+});
+
+test('export keeps attachment metadata for preserved legacy manifest entries', async (t) => {
+  const root = tempDir(t);
+  const engine = engineFor(path.join(root, 'data'));
+  await engine.init();
+  engine.state.machineId = 'device-test';
+  const repo = path.join(root, 'sessions-repo');
+  const device = path.join(repo, 'devices', 'device-test');
+  fs.mkdirSync(device, { recursive: true });
+  const oldAttachment = {
+    kind: 'image',
+    ref: { attachmentId: 'sha256:' + 'a'.repeat(64), name: 'old.png', mediaType: 'image/png', bytes: 12 },
+    sha256: 'a'.repeat(64),
+    bytes: 12,
+  };
+  const attachmentKey = `image:sha256:${'a'.repeat(64)}`;
+  fs.writeFileSync(path.join(device, 'manifest.json'), JSON.stringify({
+    schemaVersion: 1,
+    deviceId: 'device-test',
+    machineName: 'PC',
+    updatedAt: '2026-12-28T00:00:00.000Z',
+    sessions: {
+      'session-unreadable': {
+        file: 'sessions/unreadable.json',
+        eventDigest: 'b'.repeat(64),
+        eventCount: 2,
+        workspaceKey: 'ws',
+      },
+    },
+    attachments: { [attachmentKey]: oldAttachment },
+    workspaces: {},
+    tombstones: {},
+  }));
+  const warnings = [];
+  const stats = { sessionsExported: 0, attachmentsUploaded: 0 };
+  await engine._writeLocalExport(repo, [], {}, warnings, stats);
+  const manifest = JSON.parse(fs.readFileSync(path.join(device, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.sessions['session-unreadable'].eventDigest, 'b'.repeat(64));
+  assert.deepEqual(manifest.attachments[attachmentKey], oldAttachment);
+  assert.deepEqual(warnings, []);
+});
+
+test('a corrupt backup state is rejected before live session data is replaced', async (t) => {
+  const root = tempDir(t);
+  const fakeHome = path.join(root, 'fake-dsh-home');
+  const sessionFile = path.join(fakeHome, 'sessions', 'project', 'session-backup-test', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+  fs.writeFileSync(sessionFile, 'backup-version');
+  fs.mkdirSync(path.join(fakeHome, 'attachments'), { recursive: true });
+  const previousHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = fakeHome;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+  });
+  const engine = engineFor(path.join(root, 'data'));
+  await engine.init();
+  engine.state.paused = false;
+  const backup = engine.createBackup();
+  fs.writeFileSync(sessionFile, 'live-newer-version');
+  fs.writeFileSync(path.join(engine.backupDir, backup.id, 'state.json'), '{broken json');
+  await assert.rejects(() => engine.restoreBackup(backup.id), /JSON|Unexpected|property/i);
+  assert.equal(fs.readFileSync(sessionFile, 'utf8'), 'live-newer-version');
+  assert.equal(engine.state.paused, false);
 });
