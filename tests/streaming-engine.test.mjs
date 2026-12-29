@@ -322,6 +322,33 @@ test('streaming sync trims trailing bare end-seeds before appending a remote tai
   ]);
 });
 
+test('an active streaming sync performs a local-only backup and the next idle sync completes', async (t) => {
+  const { a, b } = await setup(t);
+  const id = 'session-00000000-0000-4000-8000-000000000006';
+  a.addSession(id, [ev(0, 'base user'), ev(1, 'base reply')]);
+  assert.equal((await a.engine.syncNow('test')).ok, true);
+  assert.equal((await b.engine.syncNow('test')).ok, true);
+
+  // Simulate a turn still running while the local log has already gained events.
+  await a.appendLocal(id, [ev(2, 'written during the turn'), ev(3, 'still running')]);
+  a.running = true;
+  const partial = await a.engine.syncNow('test');
+  assert.equal(partial.ok, true, partial.warnings.join('\n'));
+  assert.equal(partial.partial, true);
+  assert.equal(partial.stats.sessionsExported, 1, partial.warnings.join('\n'));
+  assert.equal(partial.stats.sessionsUpdated, 0);
+  assert.equal(partial.stats.sessionsImported, 0);
+  assert.ok(partial.warnings.some((line) => /仅备份本机会话/.test(line)));
+
+  a.running = false;
+  const complete = await b.engine.syncNow('test');
+  assert.equal(complete.ok, true, complete.warnings.join('\n'));
+  assert.equal(complete.stats.sessionsUpdated, 1, complete.warnings.join('\n'));
+  assert.deepEqual((await b.events(id)).map((event) => event.data.content[0].text), [
+    'base user', 'base reply', 'written during the turn', 'still running',
+  ]);
+});
+
 test('streaming sync imports a legacy v1 snapshot and uploads/imports session attachments', async (t) => {
   const { a, b } = await setup(t);
   const id = 'session-00000000-0000-4000-8000-000000000003';

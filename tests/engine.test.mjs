@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SyncEngine } from '../lib/sync-engine.js';
 import { runGit } from '../lib/git.js';
-import { cloneJson, hasConversationContent, sha256Hex } from '../lib/util.js';
+import { cloneJson, eventsDigest, hasConversationContent, sha256Hex } from '../lib/util.js';
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url));
 const bundledGit = path.resolve(testsDir, '..', '..', '.tools', 'git', 'cmd', 'git.exe');
@@ -799,12 +799,22 @@ test('blank setup-only session shells never sync and legacy manifest entries are
   const stats = { sessionsImported: 0, sessionsUpdated: 0, sessionsBranched: 0, sessionsSkipped: 0, sessionsWaiting: 0, attachmentsImported: 0 };
   const warnings = [];
   const snapshot = {
+    schemaVersion: 1,
+    sessionId: legacyId,
     header: { version: 4, id: legacyId, createdAt: 1_700_000_000_000, cwd: b.defaultDir, isSeeded: false },
     inheritedEventCount: 0,
     events: cloneJson(blankEvents),
   };
+  const legacySnapshotFile = path.join(b.root, 'legacy-blank-shell.json');
+  fs.writeFileSync(legacySnapshotFile, JSON.stringify(snapshot));
   await b.engine._importRemoteSessions('unused', {
-    sessions: [{ snapshot, eventDigest: 'legacy', workspaceKey: null }],
+    sessions: [{
+      sessionId: legacyId,
+      file: legacySnapshotFile,
+      header: snapshot.header,
+      eventDigest: eventsDigest(snapshot.events),
+      workspaceKey: null,
+    }],
     attachments: new Map(),
   }, b.workspaces, warnings, stats, { initial: [], snapshots: [] });
   assert.equal(b.sessions.has(legacyId), false);
