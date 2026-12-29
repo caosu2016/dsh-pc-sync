@@ -20,7 +20,14 @@ import {
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pc-sync-memory-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Windows may briefly keep a just-exited Git child's directory handle
+      // open; the temp directory is disposable and the assertions have run.
+    }
+  });
   return dir;
 }
 

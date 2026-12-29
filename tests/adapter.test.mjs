@@ -395,3 +395,121 @@ test('a local session larger than maxSessionLogBytes is skipped before readSessi
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('streamed import builds the current DSH header and writes batches through persistence', async () => {
+  const created = [];
+  const appended = [];
+  let flushed = false;
+  let closed = false;
+  const attached = [];
+  const ctx = {
+    get(name) {
+      if (name === 'sessionPersistence') {
+        return {
+          async create(header, options) {
+            created.push({ header, options });
+            return {
+              async append(batch) { appended.push(batch); },
+              async flush() { flushed = true; },
+              async close() { closed = true; },
+            };
+          },
+        };
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          async resolveByPath(directory) {
+            return { async attachSession(id) { attached.push({ id, directory }); } };
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  const adapter = createDshAdapter(ctx);
+  const first = [ev(0), ev(1)];
+  const second = [ev(2)];
+  async function* batches() {
+    yield first;
+    yield second;
+  }
+  await adapter.importSessionStream({
+    id: 'session-streamed-import',
+    header: {
+      createdAt: 1234,
+      cwd: 'C:\\Remote\\workspace',
+      isSeeded: false,
+      agentPreset: 'standard',
+    },
+    inheritedEventCount: 0,
+    batches: batches(),
+    workspacePath: 'C:\\Local\\workspace',
+    branchFrom: null,
+  });
+  assert.equal(created.length, 1);
+  assert.equal(created[0].header.version, 4);
+  assert.equal(created[0].header.id, 'session-streamed-import');
+  assert.equal(created[0].header.createdAt, 1234);
+  assert.equal(created[0].header.cwd, 'C:\\Local\\workspace');
+  assert.equal(created[0].header.isSeeded, false);
+  assert.equal(created[0].header.agentPreset, 'standard');
+  assert.deepEqual(created[0].options, { inheritedEventCount: 0 });
+  assert.deepEqual(appended, [first, second]);
+  assert.equal(flushed, true);
+  assert.equal(closed, true);
+  assert.deepEqual(attached, [{ id: 'session-streamed-import', directory: 'C:\\Local\\workspace' }]);
+});
+
+test('streamed live append writes every batch, updates the turn cache, and flushes once', async () => {
+  const liveEvents = [];
+  let flushes = 0;
+  const live = {
+    append(inputs) {
+      const appended = inputs.map(([type, data]) => {
+        const event = {
+          type,
+          seq: liveEvents.length,
+          time: 5000 + liveEvents.length,
+          ...(data === undefined ? {} : { data }),
+        };
+        liveEvents.push(event);
+        return event;
+      });
+      return appended;
+    },
+    eventAt(seq) { return liveEvents[seq]; },
+  };
+  const phase = { kind: 'idle', lastTurn: 3 };
+  const agent = { status: 'idle', phase };
+  const ctx = {
+    get(name) {
+      if (name === 'sessions') {
+        return {
+          get: (id) => (id === 'session-live-stream' ? live : undefined),
+          async flush() { flushes += 1; },
+        };
+      }
+      if (name === 'agents') {
+        return { get: (id) => (id === 'session-live-stream' ? agent : undefined) };
+      }
+      return undefined;
+    },
+  };
+  const adapter = createDshAdapter(ctx);
+  async function* batches() {
+    yield [
+      { type: 'user/message', seq: 0, time: 1, data: { role: 'user' } },
+      { type: 'turn/start', seq: 1, time: 2, data: { turn: 4 } },
+    ];
+    yield [
+      { type: 'assistant/message', seq: 2, time: 3, data: { role: 'assistant' } },
+      { type: 'turn/end', seq: 3, time: 4, data: { turn: 4 } },
+    ];
+  }
+  const count = await adapter.appendSessionStream('session-live-stream', batches());
+  assert.equal(count, 4);
+  assert.equal(liveEvents.length, 4);
+  assert.equal(liveEvents[1].type, 'turn/start');
+  assert.equal(phase.lastTurn, 4);
+  assert.equal(flushes, 1);
+});
